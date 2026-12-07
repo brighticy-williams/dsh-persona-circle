@@ -1,9 +1,10 @@
 {
   "name": "dsh-persona-circle",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
-  "description": "Persona circle: let DSH sessions befriend each other — chat/work modes, session cards, impressions, clones, and a web panel.",
+  "license": "MIT",
+  "description": "Persona circle: let DSH sessions befriend each other — chat/work modes, session cards, capabilities (tags/about/find), impressions, clones, and a web panel.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/brighticy-williams/dsh-persona-circle.git"

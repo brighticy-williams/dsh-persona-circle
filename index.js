@@ -10,6 +10,7 @@
 import { CONFIG, storageRoot } from './lib/config.js'
 import { Store } from './lib/store.js'
 import { ensureCard } from './lib/core.js'
+import { broadcastCapabilityChanges, refreshLiveCards } from './lib/capabilities.js'
 import { buildTools } from './lib/tools.js'
 import { buildCircleCommand } from './lib/command.js'
 import { SECTION_NAME, sectionText } from './lib/prompt.js'
@@ -128,23 +129,19 @@ export function apply(ctx, config = {}) {
   /* ------------------------------------------ keep cards/personas fresh */
   // 人设由别的插件（dsh-persona-dafeiyu）管理，它的选择随时可能被用户改；
   // 提示词段落是同步渲染的、拿不到网络，所以这里定期把名片的人设刷一遍。
+  // 能力（模式/模型/目录/标签/擅长）同样在这里同步，变化时被动通知对端。
   const stopRefresh = (() => {
-    const tick = () => {
+    const tick = async () => {
       try {
-        const agents = ctx.get('agents')
-        if (!agents || typeof agents.list !== 'function') return
-        for (const agent of agents.list()) {
-          const header = (agent.session && agent.session.header) || {}
-          if (header.origin === 'subagent') continue
-          void ensureCard(ctx, store, agent).catch(() => {})
-        }
+        await refreshLiveCards(ctx, store)
+        await broadcastCapabilityChanges(ctx, store)
       } catch {
         /* refresh is best effort */
       }
     }
-    const timer = setInterval(tick, 30000)
+    const timer = setInterval(() => void tick(), 30000)
     if (typeof timer.unref === 'function') timer.unref()
-    const warm = setTimeout(tick, 3000)
+    const warm = setTimeout(() => void tick(), 3000)
     if (typeof warm.unref === 'function') warm.unref()
     return () => {
       clearInterval(timer)

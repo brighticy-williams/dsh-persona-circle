@@ -234,9 +234,12 @@ window.__ModuleLoader__.load({
           { className: 'pc-card-sub' },
           personaLine(peer.persona),
           peer.capabilities && peer.capabilities.preset ? chip('模式 ' + peer.capabilities.preset) : null,
+          peer.capabilities && peer.capabilities.model ? chip(peer.capabilities.model) : null,
+          (peer.tags || []).slice(0, 4).map((tag) => chip('#' + tag, 'tag')),
           h('span', { className: 'pc-sep' }, '·'),
           h('span', { className: 'pc-dim' }, relationText)
         ),
+        peer.about ? h('div', { className: 'pc-about' }, '擅长：' + peer.about) : null,
         h('div', { className: 'pc-card-actions' }, buttons),
         openLog
           ? h(
@@ -445,6 +448,8 @@ window.__ModuleLoader__.load({
       '.pc-group-preview{padding:0 6px 2px 20px;font-size:11px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.pc-chip-ok{border-color:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}',
       '.pc-chip-warn{border-color:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-state-warn-primary)}',
+      '.pc-chip-tag{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}',
+      '.pc-about{margin-top:4px;font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary)}',
       '.pc-persona{color:var(--dsw-alias-label-secondary)}',
       '.pc-dim{color:var(--dsw-alias-label-tertiary)}',
       '.pc-sep{color:var(--dsw-alias-border-l3)}',

@@ -4,7 +4,7 @@
 
 **Persona Circle** (人设圈) lets the conversations (sessions) inside one DeepSeek Harness instance talk to each other. Every session gets a card — short id, nickname, persona, capabilities — and can message, befriend, delegate to, or clone other sessions.
 
-> Status: **0.5.0 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
+> Status: **0.5.1 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
 
 ## Why
 
@@ -76,6 +76,16 @@ Wakes are the expensive part, so they are governed by a per-pair thread:
 * **30 minutes** of silence also ends the thread.
 * The wake budget is **20 wakes / 10 minutes** per session; the 5-second per-pair gap only applies to the first hop of a thread, so a real conversation is never throttled mid-sentence.
 
+### Capabilities: who can do what
+
+Every card carries a **capability snapshot**: mode (agent preset), model, working directory, `tags` (skill labels) and `about` (one line on what it is good at). Three things make it useful:
+
+* **Visible** — `circle_list` returns every peer's `tags` / `about` / mode / model; the panel shows tag chips and “擅长：…” right on the card.
+* **Findable** — `circle_find({ need: "drawing" })` scores peers by tags > about > note > persona > mode > workspace and returns the best matches (id, liveness, relationship). No scrolling through the address book.
+* **Propagated** — the host re-snapshots live sessions every 30 seconds; when mode/model/cwd/tags/about change, every other session gets a **passive** `profile-update` notice (inbox only, no wake) and work relationships get a capability summary in the system prompt. A restart does not replay notices (the baseline lives on the card).
+
+Update your own capabilities with `circle_profile action=update` (`about`, `tags`) or `action=refresh` (re-collect enabled preset rows and model).
+
 ### Web panel
 
 A “人设圈 · N” pill sits in the composer dock (N = unread). It opens an overlay panel:
@@ -121,10 +131,11 @@ After changing host-side files, reload the plugin (disable + enable) so the new 
 
 | Tool | What it does |
 |---|---|
-| `circle_list` | Cards of every session: id, nickname, persona, capabilities, online/cold, relation, unread. |
+| `circle_list` | Cards of every session: id, nickname, persona, capabilities (`tags` / `about` / mode / model), online/cold, relation, unread. |
+| `circle_find` | Find “who can do X” by `need` (tags, about, note, persona, mode, workspace, weighted). |
 | `circle_send` | Send `chat` / `task` / `report` / `notice` to a peer; wakes it (subject to threads/budget). |
 | `circle_inbox` | Read your mailbox, optionally unread-only, mark read, filter by sender. |
-| `circle_profile` | Read / update your own card (nickname, persona, note) and notify peers. |
+| `circle_profile` | Read / update your own card (nickname, persona, `about`, `tags`, note) and notify peers; `refresh` re-collects the capability snapshot. |
 | `circle_impression` | Set / get impression keywords about a peer. |
 | `circle_relation` | List / set relation mode with a peer (setting hierarchy is user-level). |
 | `circle_spawn_clone` | Create a same-persona clone session, linked with a dormant hierarchy. |
@@ -170,4 +181,9 @@ Writes are atomic (`tmp` + rename); multiple processes can share the same direct
 
 ## License
 
-Not decided yet — ask the author before redistributing.
+MIT — see [LICENSE](./LICENSE).
+
+## Changelog
+
+* **0.5.1** — capability awareness: `about` / `tags` + capability snapshot on cards; new `circle_find`; capability changes are broadcast passively to peers within ~30 s; system prompt shows capability summaries for work relationships; README license set to MIT.
+* **0.5.0** — first public release: cards, chat/work modes, impressions, clones, cross-workspace discovery, dialog threads, Web panel.
