@@ -1,0 +1,43 @@
+{
+  "name": "dsh-persona-circle",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "description": "Persona circle: let DSH sessions befriend each other — chat/work modes, session cards, impressions, clones, and a web panel.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/brighticy-williams/dsh-persona-circle.git"
+  },
+  "homepage": "https://github.com/brighticy-williams/dsh-persona-circle#readme",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "persona",
+    "session",
+    "agent-chat"
+  ],
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon.svg": "./icon.svg"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  }
+}

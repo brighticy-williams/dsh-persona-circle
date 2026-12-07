@@ -1,0 +1,491 @@
+// dsh-persona-circle 的浏览器半：输入框右侧的「人设圈」药丸 + 一个浮层面板。
+//
+// 数据通道：面板通过 `ctx.remote.commands.execute(sessionId, '/circle …', [])`
+// 调用 Host 半的 /circle 命令；命令行在对话里由本插件注册的 commandview 隐藏。
+window.__ModuleLoader__.load({
+  id: 'dsh-persona-circle',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+
+    /* ------------------------------------------------------------ state */
+    const state = {
+      open: false,
+      sessionId: null,
+      data: null,
+      error: null,
+      loading: false,
+      busy: null,
+      log: null,
+      // 工作区分组的折叠状态：key -> true。缺省值时"非自己的工作区"默认折叠。
+      collapsed: {}
+    }
+    const listeners = new Set()
+    let remote = null
+    let ctxRef = null
+
+    function patch(next) {
+      Object.assign(state, next)
+      for (const fn of Array.from(listeners)) {
+        try {
+          fn()
+        } catch {
+          /* a broken subscriber must not break the rest */
+        }
+      }
+    }
+
+    function useStore() {
+      const [, bump] = React.useReducer((n) => n + 1, 0)
+      React.useEffect(() => {
+        listeners.add(bump)
+        return () => listeners.delete(bump)
+      }, [])
+      return state
+    }
+
+    /* ------------------------------------------------------------ remote */
+    async function run(line) {
+      if (!state.sessionId) throw new Error('还没有打开任何一个会话')
+      if (!remote || !remote.commands) throw new Error('Host 通道不可用（remote.commands 缺失）')
+      const result = await remote.commands.execute(state.sessionId, '/circle ' + line, [])
+      if (!result || result.ok !== true) {
+        const message = result && result.error && (result.error.message || result.error.code)
+        throw new Error(message || '命令执行失败')
+      }
+      const execution = result.value
+      if (!execution) throw new Error('/circle 命令未注册，请确认插件已加载')
+      const outcome = execution.result || {}
+      if (outcome.kind === 'error') throw new Error(outcome.text || '命令失败')
+      const text = String(outcome.text || '').trim()
+      if (!text) return {}
+      try {
+        return JSON.parse(text)
+      } catch {
+        throw new Error('返回内容不是 JSON：' + text.slice(0, 120))
+      }
+    }
+
+    async function refresh() {
+      if (!state.sessionId) return
+      patch({ loading: true, error: null })
+      try {
+        const data = await run('list')
+        patch({ data, loading: false })
+      } catch (error) {
+        patch({ error: String((error && error.message) || error), loading: false })
+      }
+    }
+
+    async function act(key, fn) {
+      patch({ busy: key, error: null })
+      try {
+        await fn()
+        await refresh()
+      } catch (error) {
+        patch({ error: String((error && error.message) || error) })
+      } finally {
+        patch({ busy: null })
+      }
+    }
+
+    /* -------------------------------------------------------------- bits */
+    function chip(text, tone) {
+      return h('span', { className: 'pc-chip' + (tone ? ' pc-chip-' + tone : '') }, text)
+    }
+
+    function personaLine(persona) {
+      if (!persona) return h('span', { className: 'pc-dim' }, '无人设')
+      if (!persona.name) return h('span', { className: 'pc-dim' }, persona.off ? '人设：用户关闭' : '无人设')
+      return h('span', { className: 'pc-persona' }, '人设：' + persona.name)
+    }
+
+    /* -------------------------------------------------------------- pill */
+    function Pill(props) {
+      const s = useStore()
+      const sessionId = props.sessionId
+
+      React.useEffect(() => {
+        if (sessionId && state.sessionId !== sessionId) patch({ sessionId, data: null, log: null })
+      }, [sessionId])
+
+      const unread = (s.data && s.data.totalUnread) || 0
+      const label = '人设圈' + (unread ? ' · ' + unread : '')
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: 'pc-pill' + (s.open ? ' pc-pill-on' : ''),
+          title: '人设圈：看看其他对话框，给它们发消息',
+          onClick: () => {
+            const next = !state.open
+            if (sessionId) patch({ sessionId })
+            patch({ open: next })
+            if (next) void refresh()
+          }
+        },
+        h('span', { className: 'pc-pill-dot' }),
+        h('span', { className: 'pc-pill-label' }, label)
+      )
+    }
+
+    /* --------------------------------------------------------- peer card */
+    function PeerCard(props) {
+      const peer = props.peer
+      const s = props.state
+      const openLog = s.log && s.log.peer && s.log.peer.shortId === peer.shortId
+      const busy = s.busy
+      const work = peer.mode === 'work' && !peer.dormant
+      const relationText = work
+        ? peer.superior === 'me'
+          ? '工作 · 我是上级'
+          : '工作 · 我是下级'
+        : peer.dormant
+          ? '闲聊（层级休眠）'
+          : '闲聊'
+
+      const buttons = [
+        h(
+          'button',
+          {
+            key: 'chat',
+            type: 'button',
+            className: 'pc-btn' + (!work ? ' pc-btn-on' : ''),
+            disabled: busy === peer.shortId + ':mode',
+            onClick: () => act(peer.shortId + ':mode', () => run('mode ' + peer.shortId + ' chat'))
+          },
+          '闲聊'
+        ),
+        h(
+          'button',
+          {
+            key: 'up',
+            type: 'button',
+            className: 'pc-btn' + (work && peer.superior === 'me' ? ' pc-btn-on' : ''),
+            disabled: busy === peer.shortId + ':mode',
+            onClick: () => act(peer.shortId + ':mode', () => run('mode ' + peer.shortId + ' work me'))
+          },
+          '我是上级'
+        ),
+        h(
+          'button',
+          {
+            key: 'down',
+            type: 'button',
+            className: 'pc-btn' + (work && peer.superior !== 'me' ? ' pc-btn-on' : ''),
+            disabled: busy === peer.shortId + ':mode',
+            onClick: () => act(peer.shortId + ':mode', () => run('mode ' + peer.shortId + ' work ' + peer.shortId))
+          },
+          '我是下级'
+        ),
+        h(
+          'button',
+          {
+            key: 'log',
+            type: 'button',
+            className: 'pc-btn' + (openLog ? ' pc-btn-on' : ''),
+            disabled: busy === peer.shortId + ':log',
+            onClick: () => {
+              if (openLog) {
+                patch({ log: null })
+                return
+              }
+              void act(peer.shortId + ':log', async () => {
+                const payload = await run('log ' + peer.shortId + ' 40')
+                patch({ log: payload })
+                await run('read ' + peer.shortId)
+              })
+            }
+          },
+          '消息' + (peer.unread ? ' · ' + peer.unread : '')
+        )
+      ]
+
+      if (peer.sessionId) {
+        buttons.push(
+          h(
+            'button',
+            {
+              key: 'open',
+              type: 'button',
+              className: 'pc-btn pc-btn-ghost',
+              onClick: () => props.onOpen(peer.sessionId)
+            },
+            '切到该对话'
+          )
+        )
+      }
+
+      const messages = openLog && s.log ? s.log.messages || [] : []
+      return h(
+        'div',
+        { className: 'pc-card' },
+        h(
+          'div',
+          { className: 'pc-card-head' },
+          h('span', { className: 'pc-name' }, peer.shortId + '「' + peer.nickname + '」'),
+          peer.workspace ? chip('工作区 ' + peer.workspace) : null,
+          peer.online ? chip('在线', 'ok') : peer.cold ? chip('未启动') : chip('离线'),
+          peer.unread ? chip('未读 ' + peer.unread, 'warn') : null,
+          peer.cloneOf ? chip('分身 of ' + peer.cloneOf) : null
+        ),
+        h(
+          'div',
+          { className: 'pc-card-sub' },
+          personaLine(peer.persona),
+          peer.capabilities && peer.capabilities.preset ? chip('模式 ' + peer.capabilities.preset) : null,
+          h('span', { className: 'pc-sep' }, '·'),
+          h('span', { className: 'pc-dim' }, relationText)
+        ),
+        h('div', { className: 'pc-card-actions' }, buttons),
+        openLog
+          ? h(
+              'div',
+              { className: 'pc-log' },
+              messages.length
+                ? messages.map((m) =>
+                    h(
+                      'div',
+                      { key: m.id, className: 'pc-msg pc-msg-' + m.direction },
+                      h(
+                        'div',
+                        { className: 'pc-msg-meta' },
+                        (m.direction === 'out' ? '我 → 对方' : '对方 → 我') + ' · ' + m.kindLabel + ' · ' + m.at.slice(5, 16).replace('T', ' ')
+                      ),
+                      h('div', { className: 'pc-msg-body' }, m.body)
+                    )
+                  )
+                : h('div', { className: 'pc-empty' }, '还没有消息往来')
+            )
+          : null
+      )
+    }
+
+    /* ------------------------------------------------------------- panel */
+    function Panel() {
+      const s = useStore()
+
+      React.useEffect(() => {
+        if (!s.open) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') patch({ open: false })
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [s.open])
+
+      if (!s.open) return null
+
+      const me = s.data && s.data.me
+      const peers = (s.data && s.data.peers) || []
+      const close = () => patch({ open: false })
+
+      // 按工作区分组：跨工作区的会话要多到能一眼分清场合。
+      const groups = []
+      const byWorkspace = new Map()
+      for (const peer of peers) {
+        const key = peer.workspace || '未分组'
+        if (!byWorkspace.has(key)) {
+          const entry = { key, peers: [] }
+          byWorkspace.set(key, entry)
+          groups.push(entry)
+        }
+        byWorkspace.get(key).peers.push(peer)
+      }
+
+      // 折叠：自己的工作区默认展开，其他工作区默认收起，点组头切换。
+      const myWorkspace = (me && me.workspace) || null
+      const collapsedMap = s.collapsed || {}
+      const isCollapsed = (key) =>
+        Object.prototype.hasOwnProperty.call(collapsedMap, key)
+          ? collapsedMap[key] === true
+          : key !== myWorkspace
+      const toggleGroup = (key) => {
+        const next = Object.assign({}, collapsedMap)
+        next[key] = !isCollapsed(key)
+        patch({ collapsed: next })
+      }
+      const groupUnread = (group) => group.peers.reduce((sum, peer) => sum + (peer.unread || 0), 0)
+
+      return h(
+        'div',
+        {
+          className: 'pc-overlay',
+          onClick: (event) => {
+            if (event.target === event.currentTarget) close()
+          }
+        },
+        h(
+          'div',
+          { className: 'pc-panel', role: 'dialog', 'aria-label': '人设圈' },
+          h(
+            'div',
+            { className: 'pc-head' },
+            h('span', { className: 'pc-title' }, '人设圈'),
+            me
+              ? h(
+                  'span',
+                  { className: 'pc-me' },
+                  '我：' +
+                    me.shortId +
+                    '「' +
+                    me.nickname +
+                    '」' +
+                    (me.persona && me.persona.name
+                      ? ' · 人设 ' + me.persona.name
+                      : me.persona && me.persona.off
+                        ? ' · 人设已关'
+                        : ' · 无人设')
+                )
+              : h('span', { className: 'pc-me' }, s.loading ? '读取中…' : '还没有名片'),
+            h(
+              'span',
+              { className: 'pc-head-actions' },
+              h(
+                'button',
+                { type: 'button', className: 'pc-btn pc-btn-ghost', onClick: () => void refresh(), disabled: s.loading },
+                s.loading ? '刷新中' : '刷新'
+              ),
+              h('button', { type: 'button', className: 'pc-btn pc-btn-ghost', onClick: close, title: '关闭 (Esc)' }, '×')
+            )
+          ),
+          s.error ? h('div', { className: 'pc-error' }, s.error) : null,
+          h(
+            'div',
+            { className: 'pc-body' },
+            peers.length
+              ? groups.map((group) => {
+                  const collapsed = isCollapsed(group.key)
+                  const unread = groupUnread(group)
+                  return h(
+                    'div',
+                    { key: 'ws-' + group.key, className: 'pc-group' },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'pc-group-head' + (collapsed ? ' pc-group-head-collapsed' : ''),
+                        onClick: () => toggleGroup(group.key),
+                        title: collapsed ? '展开 ' + group.key : '折叠 ' + group.key
+                      },
+                      h('span', { className: 'pc-chevron' }, collapsed ? '▸' : '▾'),
+                      h('span', { className: 'pc-group-name' }, group.key),
+                      h('span', { className: 'pc-group-count' }, String(group.peers.length)),
+                      unread > 0 ? h('span', { className: 'pc-group-unread' }, String(unread)) : null
+                    ),
+                    collapsed
+                      ? h(
+                          'div',
+                          { className: 'pc-group-preview' },
+                          group.peers
+                            .slice(0, 6)
+                            .map((peer) => peer.nickname)
+                            .join('、') + (group.peers.length > 6 ? ' 等' : '')
+                        )
+                      : group.peers.map((peer) =>
+                          h(PeerCard, {
+                            key: peer.shortId,
+                            peer,
+                            state: s,
+                            onOpen: (sessionId) => {
+                              try {
+                                const workspace = ctxRef && typeof ctxRef.get === 'function' ? ctxRef.get('uiWorkspace') : null
+                                if (workspace && typeof workspace.openSession === 'function') workspace.openSession(sessionId)
+                              } catch {
+                                /* navigation is best effort */
+                              }
+                              close()
+                            }
+                          })
+                        )
+                  )
+                })
+              : h('div', { className: 'pc-empty' }, s.loading ? '读取中…' : '还没有其他对话框。让另一个对话调用一次 circle_list 就会自动登记。'),
+          ),
+          h(
+            'div',
+            { className: 'pc-foot' },
+            '关系模式只能由你手动指定：闲聊 / 我是上级 / 我是下级。消息收发由对话里的 circle_send、circle_inbox 承担。'
+          )
+        )
+      )
+    }
+
+    /* -------------------------------------------------------------- style */
+    const CSS = [
+      '.pc-pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;transition:background .15s,color .15s}',
+      '.pc-pill:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
+      '.pc-pill-on{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
+      '.pc-pill-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary)}',
+      '.pc-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:var(--dsw-alias-bg-mask-1);pointer-events:auto}',
+      '.pc-panel{width:min(560px,92vw);max-height:min(80vh,720px);display:flex;flex-direction:column;border-radius:14px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);box-shadow:0 18px 48px rgba(0,0,0,.28);overflow:hidden}',
+      '.pc-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--dsw-alias-border-l2)}',
+      '.pc-title{font-size:14px;font-weight:600;color:var(--dsw-alias-label-primary)}',
+      '.pc-me{flex:1;font-size:12px;color:var(--dsw-alias-label-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '.pc-head-actions{display:flex;gap:6px}',
+      '.pc-body{overflow:auto;padding:10px 12px;display:flex;flex-direction:column;gap:8px}',
+      '.pc-card{border:1px solid var(--dsw-alias-border-l2);border-radius:10px;padding:10px;background:var(--dsw-alias-bg-layer-2)}',
+      '.pc-card-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+      '.pc-name{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}',
+      '.pc-card-sub{margin-top:4px;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary)}',
+      '.pc-card-actions{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}',
+      '.pc-btn{height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer}',
+      '.pc-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
+      '.pc-btn:disabled{opacity:.5;cursor:default}',
+      '.pc-btn-on{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}',
+      '.pc-btn-ghost{border-color:transparent}',
+      '.pc-chip{font-size:11px;line-height:16px;padding:0 6px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-tertiary)}',
+      '.pc-group{display:flex;flex-direction:column;gap:8px}',
+      '.pc-group-head{display:flex;align-items:center;gap:6px;width:100%;padding:2px 4px;margin:4px 0 -2px;border:0;border-radius:6px;background:transparent;font-size:11px;letter-spacing:.04em;color:var(--dsw-alias-label-tertiary);cursor:pointer;text-align:left;transition:background .15s,color .15s}',
+      '.pc-group-head:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
+      '.pc-chevron{width:10px;font-size:10px;line-height:1;flex:none}',
+      '.pc-group-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.pc-group-count{flex:none;font-variant-numeric:tabular-nums;opacity:.75}',
+      '.pc-group-unread{flex:none;min-width:16px;padding:0 5px;border-radius:999px;background:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-bg-layer-1);font-size:10px;line-height:16px;text-align:center}',
+      '.pc-group-preview{padding:0 6px 2px 20px;font-size:11px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.pc-chip-ok{border-color:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}',
+      '.pc-chip-warn{border-color:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-state-warn-primary)}',
+      '.pc-persona{color:var(--dsw-alias-label-secondary)}',
+      '.pc-dim{color:var(--dsw-alias-label-tertiary)}',
+      '.pc-sep{color:var(--dsw-alias-border-l3)}',
+      '.pc-log{margin-top:8px;border-top:1px dashed var(--dsw-alias-border-l2);padding-top:8px;display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto}',
+      '.pc-msg{border-radius:8px;padding:6px 8px;background:var(--dsw-alias-bg-layer-3);font-size:12px;color:var(--dsw-alias-label-secondary)}',
+      '.pc-msg-out{background:transparent;border:1px solid var(--dsw-alias-border-l2)}',
+      '.pc-msg-meta{font-size:11px;color:var(--dsw-alias-label-tertiary);margin-bottom:2px}',
+      '.pc-msg-body{white-space:pre-wrap;word-break:break-word}',
+      '.pc-empty{font-size:12px;color:var(--dsw-alias-label-tertiary);padding:12px;text-align:center}',
+      '.pc-error{margin:8px 12px 0;padding:8px;border-radius:8px;font-size:12px;color:var(--dsw-alias-state-error-primary);border:1px solid var(--dsw-alias-state-error-primary)}',
+      '.pc-foot{padding:8px 14px;border-top:1px solid var(--dsw-alias-border-l2);font-size:11px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}'
+    ].join('\n')
+
+    /* --------------------------------------------------------------- plugin */
+    return {
+      name: 'dsh-persona-circle',
+      inject: ['slots', 'remote', 'remote.commands'],
+      apply(ctx) {
+        try {
+          remote = ctx.remote
+          ctxRef = ctx
+          ctx.effect(() => {
+            const tag = document.createElement('style')
+            tag.dataset.personaCircle = '1'
+            tag.textContent = CSS
+            document.head.append(tag)
+            return () => tag.remove()
+          })
+          ctx.slots.inject('conversation.composer.dock', () =>
+            ctx.slots.register({ name: 'conversation.composer.dock', id: 'persona-circle', order: 30, label: '人设圈' }, Pill)
+          )
+          ctx.slots.inject('shell.overlay', () =>
+            ctx.slots.register({ name: 'shell.overlay', id: 'persona-circle-panel', order: 80 }, Panel)
+          )
+          ctx.slots.inject('conversation.chat.commandview', () =>
+            ctx.slots.register({ name: 'conversation.chat.commandview', key: 'circle' }, () => null)
+          )
+        } catch (error) {
+          console.error('[persona-circle] client failed to apply:', error)
+        }
+      }
+    }
+  }
+})
