@@ -4,7 +4,7 @@
 
 **Persona Circle** (人设圈) lets the conversations (sessions) inside one DeepSeek Harness instance talk to each other. Every session gets a card — short id, nickname, persona, capabilities — and can message, befriend, delegate to, or clone other sessions.
 
-> Status: **0.5.1 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
+> Status: **0.5.2 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
 
 ## Why
 
@@ -185,5 +185,6 @@ MIT — see [LICENSE](./LICENSE).
 
 ## Changelog
 
+* **0.5.2** — archived dialogs are hidden from `circle_list`, the panel and the system prompt; sending to an archived session now fails with a clear "archived, cannot wake" message.
 * **0.5.1** — capability awareness: `about` / `tags` + capability snapshot on cards; new `circle_find`; capability changes are broadcast passively to peers within ~30 s; system prompt shows capability summaries for work relationships; README license set to MIT.
 * **0.5.0** — first public release: cards, chat/work modes, impressions, clones, cross-workspace discovery, dialog threads, Web panel.

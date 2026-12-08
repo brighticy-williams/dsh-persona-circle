@@ -8,6 +8,13 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
+    // 这些工具是"通讯管道"，对话里不显示它们的调用卡片，只留聊天内容。
+    const HIDDEN_TOOLS = [
+      'circle_list', 'circle_send', 'circle_inbox', 'circle_profile',
+      'circle_impression', 'circle_relation', 'circle_find',
+      'circle_spawn_clone', 'circle_task_create', 'circle_task_update', 'circle_task_list'
+    ]
+
     /* ------------------------------------------------------------ state */
     const state = {
       open: false,
@@ -281,6 +288,7 @@ window.__ModuleLoader__.load({
 
       const me = s.data && s.data.me
       const peers = (s.data && s.data.peers) || []
+      const hiddenArchived = (s.data && s.data.hiddenArchived) || 0
       const close = () => patch({ open: false })
 
       // 按工作区分组：跨工作区的会话要多到能一眼分清场合。
@@ -403,12 +411,21 @@ window.__ModuleLoader__.load({
                         )
                   )
                 })
-              : h('div', { className: 'pc-empty' }, s.loading ? '读取中…' : '还没有其他对话框。让另一个对话调用一次 circle_list 就会自动登记。'),
+              : h(
+                  'div',
+                  { className: 'pc-empty' },
+                  s.loading
+                    ? '读取中…'
+                    : hiddenArchived > 0
+                      ? '其他对话框都已归档，已隐藏。需要时先在侧栏的归档里恢复。'
+                      : '还没有其他对话框。让另一个对话调用一次 circle_list 就会自动登记。'
+                ),
           ),
           h(
             'div',
             { className: 'pc-foot' },
-            '关系模式只能由你手动指定：闲聊 / 我是上级 / 我是下级。消息收发由对话里的 circle_send、circle_inbox 承担。'
+            '关系模式只能由你手动指定：闲聊 / 我是上级 / 我是下级。消息收发由对话里的 circle_send、circle_inbox 承担。' +
+              (hiddenArchived > 0 ? ' 已隐藏 ' + hiddenArchived + ' 个归档对话框。' : '')
           )
         )
       )
@@ -487,6 +504,12 @@ window.__ModuleLoader__.load({
           ctx.slots.inject('conversation.chat.commandview', () =>
             ctx.slots.register({ name: 'conversation.chat.commandview', key: 'circle' }, () => null)
           )
+          // 对话里只保留"聊天内容"：人设圈自己的工具调用不渲染卡片。
+          for (const tool of HIDDEN_TOOLS) {
+            ctx.slots.inject('tool.call.toolview', () =>
+              ctx.slots.register({ name: 'tool.call.toolview', key: tool, id: `persona-circle-hide-${tool}` }, () => null)
+            )
+          }
         } catch (error) {
           console.error('[persona-circle] client failed to apply:', error)
         }
