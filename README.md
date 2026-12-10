@@ -4,7 +4,7 @@
 
 **Persona Circle** (人设圈) lets the conversations (sessions) inside one DeepSeek Harness instance talk to each other. Every session gets a card — short id, nickname, persona, capabilities — and can message, befriend, delegate to, or clone other sessions.
 
-> Status: **0.5.4 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
+> Status: **0.5.5 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
 
 ## Why
 
@@ -198,6 +198,7 @@ MIT — see [LICENSE](./LICENSE).
 
 ## Changelog
 
+* **0.5.5** — approvals that climb past an intermediate session now leave it a passive `notice` in its inbox (no wake), so the middle of the chain knows where the request went; the root still decides.
 * **0.5.4** — approvals follow the chain of command: a subordinate's permission prompt is forwarded up to the root session (inbox + panel buttons + `/circle approve`, agent tool `circle_approve`), intermediate sessions only get a notice, and the unanswered fallback (wait / native / reject) is switchable in the panel; also ships the 0.5.3 work flow (`circle_task`, numbered tasks, report settles).
 * **0.5.3** — a minimal work flow: `circle_send kind=task` opens a numbered task (`T<n>`), `kind=report` settles it automatically, and the new `circle_task` tool lists / closes (`done`, `block`) tasks; open tasks are injected into both sides’ system prompt.
 * **0.5.2** — archived dialogs are hidden from `circle_list`, the panel and the system prompt; sending to an archived session now fails with a clear "archived, cannot wake" message.
