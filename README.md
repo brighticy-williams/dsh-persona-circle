@@ -4,7 +4,7 @@
 
 **Persona Circle** (人设圈) lets the conversations (sessions) inside one DeepSeek Harness instance talk to each other. Every session gets a card — short id, nickname, persona, capabilities — and can message, befriend, delegate to, or clone other sessions.
 
-> Status: **0.5.2 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
+> Status: **0.5.4 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
 
 ## Why
 
@@ -51,6 +51,8 @@ Each session is registered lazily and persists a card:
 
 Hierarchies are **user-owned**: agents are told not to invent or change them. A clone relationship is created with the hierarchy *dormant*, and only becomes active when the user brings it up.
 
+Work mode has a deliberately small task flow: `circle_send kind=task` opens a record (`T1`, `T2`, …), the subordinate replies with `circle_send kind=report` (which settles it automatically), and `circle_task` lists the open work or marks it `blocked`. Open tasks are shown in the system prompt of both sides, so nobody has to remember them.
+
 ### Impressions
 
 Up to 8 keywords per peer plus a one-line note. The system prompt tells each agent to start from the impression and only read the raw history when necessary.
@@ -75,6 +77,15 @@ Wakes are the expensive part, so they are governed by a per-pair thread:
 * After a **10-minute cooldown** the next message opens a *new* thread with a fresh counter.
 * **30 minutes** of silence also ends the thread.
 * The wake budget is **20 wakes / 10 minutes** per session; the 5-second per-pair gap only applies to the first hop of a thread, so a real conversation is never throttled mid-sentence.
+
+### Task flow and approvals
+
+Work mode gets a task list and an approval channel:
+
+* `circle_send kind=task` opens a numbered task (`T<n>`); the receiver settles it with `kind=report` (auto-closes), or with `circle_task action=done|block`. Open tasks are injected into both system prompts, and `/circle log` prints the history.
+* **Approvals follow the chain of command.** When a subordinate session hits a permission prompt, the `approval/request` event is intercepted: the request is walked up the superior chain to the **root** session (the one with no superior), written into its inbox as `kind=approval` with the tool, reason and command, and the original request is held until the root decides. Intermediate sessions only get a “forwarded” notice. A root session that is itself a subordinate passes the decision back down the chain.
+* The root decides with the panel buttons (“允许一次” / “拒绝”) or `/circle approve A1 allow|deny` (also available to the agent as `circle_approve`). Non-root sessions cannot decide.
+* **Fallback** when nobody answers within 5 minutes is configurable from the panel: *wait* (block until someone decides — default), *native* (fall back to the normal approval dialog), *reject* (deny on timeout). `/circle config fallback …` does the same from the agent side, and `/circle config timeout <seconds>` tunes the wait.
 
 ### Capabilities: who can do what
 
@@ -133,7 +144,8 @@ After changing host-side files, reload the plugin (disable + enable) so the new 
 |---|---|
 | `circle_list` | Cards of every session: id, nickname, persona, capabilities (`tags` / `about` / mode / model), online/cold, relation, unread. |
 | `circle_find` | Find “who can do X” by `need` (tags, about, note, persona, mode, workspace, weighted). |
-| `circle_send` | Send `chat` / `task` / `report` / `notice` to a peer; wakes it (subject to threads/budget). |
+| `circle_send` | Send `chat` / `task` / `report` / `notice` to a peer; wakes it (subject to threads/budget). `task` returns a task id; `report` with `taskId` settles it. |
+| `circle_task` | `list` your open tasks (received / waiting for a report), `done` / `block` them with a note. |
 | `circle_inbox` | Read your mailbox, optionally unread-only, mark read, filter by sender. |
 | `circle_profile` | Read / update your own card (nickname, persona, `about`, `tags`, note) and notify peers; `refresh` re-collects the capability snapshot. |
 | `circle_impression` | Set / get impression keywords about a peer. |
@@ -152,6 +164,7 @@ Everything lives under `$DSH_HOME/storages/persona-circle/` (override with `stor
 | `relations.json` | `mode`, `superiorId`, `origin`, `dormant` per pair. |
 | `impressions.json` | Keywords and notes. |
 | `threads.json` | Dialog threads (`hops`, `closedAt`, …). |
+| `tasks.json` | Work-mode tasks (`open` / `done` / `blocked`). |
 | `wakes.json` | Wake budget timestamps. |
 | `inbox/<sessionId>.json` | Per-session mailbox (capped at 200 messages). |
 
@@ -185,6 +198,8 @@ MIT — see [LICENSE](./LICENSE).
 
 ## Changelog
 
+* **0.5.4** — approvals follow the chain of command: a subordinate's permission prompt is forwarded up to the root session (inbox + panel buttons + `/circle approve`, agent tool `circle_approve`), intermediate sessions only get a notice, and the unanswered fallback (wait / native / reject) is switchable in the panel; also ships the 0.5.3 work flow (`circle_task`, numbered tasks, report settles).
+* **0.5.3** — a minimal work flow: `circle_send kind=task` opens a numbered task (`T<n>`), `kind=report` settles it automatically, and the new `circle_task` tool lists / closes (`done`, `block`) tasks; open tasks are injected into both sides’ system prompt.
 * **0.5.2** — archived dialogs are hidden from `circle_list`, the panel and the system prompt; sending to an archived session now fails with a clear "archived, cannot wake" message.
 * **0.5.1** — capability awareness: `about` / `tags` + capability snapshot on cards; new `circle_find`; capability changes are broadcast passively to peers within ~30 s; system prompt shows capability summaries for work relationships; README license set to MIT.
 * **0.5.0** — first public release: cards, chat/work modes, impressions, clones, cross-workspace discovery, dialog threads, Web panel.

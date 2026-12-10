@@ -11,6 +11,7 @@ import { CONFIG, storageRoot } from './lib/config.js'
 import { Store } from './lib/store.js'
 import { ensureCard } from './lib/core.js'
 import { broadcastCapabilityChanges, refreshLiveCards } from './lib/capabilities.js'
+import { installApprovals } from './lib/approval.js'
 import { buildTools } from './lib/tools.js'
 import { buildCircleCommand } from './lib/command.js'
 import { SECTION_NAME, sectionText } from './lib/prompt.js'
@@ -108,6 +109,10 @@ export function apply(ctx, config = {}) {
     },
     'persona-circle/commands'
   )
+
+  /* ---------------------------------------- 审批转发：下级 → 上级链 → 根 */
+  // 抢占 approval/request 的 answerer；没有上级的会话一律交回原生弹窗。
+  installApprovals({ ctx, store, log })
 
   /* ------------------------------------------------------- lifecycle */
   try {

@@ -12,7 +12,8 @@ window.__ModuleLoader__.load({
     const HIDDEN_TOOLS = [
       'circle_list', 'circle_send', 'circle_inbox', 'circle_profile',
       'circle_impression', 'circle_relation', 'circle_find',
-      'circle_spawn_clone', 'circle_task_create', 'circle_task_update', 'circle_task_list'
+      'circle_spawn_clone', 'circle_task_create', 'circle_task_update', 'circle_task_list',
+      'circle_approve'
     ]
 
     /* ------------------------------------------------------------ state */
@@ -291,6 +292,13 @@ window.__ModuleLoader__.load({
       const hiddenArchived = (s.data && s.data.hiddenArchived) || 0
       const close = () => patch({ open: false })
 
+      // 转给本会话的审批（本会话是根会话/任务真正发出层时才出现）。
+      const approvals = (s.data && s.data.pendingApprovals) || []
+      const approvalCfg = (s.data && s.data.approvalConfig) || null
+      const FALLBACK_LABEL = { wait: '一直等', native: '回落弹窗', reject: '超时拒绝' }
+      const decide = (id, decision) => act('approve:' + id, () => run('approve ' + id + ' ' + decision))
+      const setFallback = (mode) => act('cfg:' + mode, () => run('config fallback ' + mode))
+
       // 按工作区分组：跨工作区的会话要多到能一眼分清场合。
       const groups = []
       const byWorkspace = new Map()
@@ -364,6 +372,56 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'pc-body' },
+            approvals.length
+              ? h(
+                  'div',
+                  { className: 'pc-approvals' },
+                  approvals.map((a) =>
+                    h(
+                      'div',
+                      { key: a.id, className: 'pc-approval' + (a.alive ? '' : ' pc-approval-dead') },
+                      h(
+                        'div',
+                        { className: 'pc-approval-head' },
+                        h('span', { className: 'pc-approval-title' }, '待审批 ' + a.id),
+                        chip(a.from, 'warn'),
+                        a.via && a.via.length ? chip('经 ' + a.via.join(' → ')) : null,
+                        a.alive ? null : chip('已失效', 'warn')
+                      ),
+                      h(
+                        'div',
+                        { className: 'pc-approval-sub' },
+                        (a.toolName || '工具') + (a.reason ? ' · ' + a.reason : '')
+                      ),
+                      a.command ? h('div', { className: 'pc-approval-cmd' }, a.command) : null,
+                      h(
+                        'div',
+                        { className: 'pc-card-actions' },
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'pc-btn pc-btn-on',
+                            disabled: !a.alive || s.busy === 'approve:' + a.id,
+                            onClick: () => decide(a.id, 'allow')
+                          },
+                          '允许一次'
+                        ),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'pc-btn',
+                            disabled: !a.alive || s.busy === 'approve:' + a.id,
+                            onClick: () => decide(a.id, 'deny')
+                          },
+                          '拒绝'
+                        )
+                      )
+                    )
+                  )
+                )
+              : null,
             peers.length
               ? groups.map((group) => {
                   const collapsed = isCollapsed(group.key)
@@ -424,8 +482,39 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'pc-foot' },
-            '关系模式只能由你手动指定：闲聊 / 我是上级 / 我是下级。消息收发由对话里的 circle_send、circle_inbox 承担。' +
-              (hiddenArchived > 0 ? ' 已隐藏 ' + hiddenArchived + ' 个归档对话框。' : '')
+            h(
+              'div',
+              null,
+              '关系模式只能由你手动指定：闲聊 / 我是上级 / 我是下级。消息收发由对话里的 circle_send、circle_inbox 承担。' +
+                (hiddenArchived > 0 ? ' 已隐藏 ' + hiddenArchived + ' 个归档对话框。' : '')
+            ),
+            h(
+              'div',
+              { className: 'pc-foot-row' },
+              h('span', null, '审批超时：'),
+              ['wait', 'native', 'reject'].map((mode) =>
+                h(
+                  'button',
+                  {
+                    key: mode,
+                    type: 'button',
+                    className: 'pc-btn' + (approvalCfg && approvalCfg.fallback === mode ? ' pc-btn-on' : ''),
+                    disabled: s.busy === 'cfg:' + mode,
+                    onClick: () => setFallback(mode),
+                    title:
+                      mode === 'wait'
+                        ? '一直等用户决定，不自动放行也不回落原生弹窗'
+                        : mode === 'native'
+                          ? '超时后回落成宿主原生的审批弹窗'
+                          : '超时后自动拒绝'
+                  },
+                  FALLBACK_LABEL[mode]
+                )
+              ),
+              approvalCfg && approvalCfg.fallback !== 'wait'
+                ? h('span', { className: 'pc-dim' }, '（' + Math.round(approvalCfg.timeoutMs / 1000) + ' 秒）')
+                : null
+            )
           )
         )
       )
@@ -467,6 +556,14 @@ window.__ModuleLoader__.load({
       '.pc-chip-warn{border-color:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-state-warn-primary)}',
       '.pc-chip-tag{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}',
       '.pc-about{margin-top:4px;font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary)}',
+      '.pc-approvals{display:flex;flex-direction:column;gap:8px}',
+      '.pc-approval{border:1px solid var(--dsw-alias-state-warn-primary);border-radius:10px;padding:10px;background:var(--dsw-alias-bg-layer-2)}',
+      '.pc-approval-dead{opacity:.6;border-color:var(--dsw-alias-border-l2)}',
+      '.pc-approval-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+      '.pc-approval-title{font-size:13px;font-weight:600;color:var(--dsw-alias-state-warn-primary)}',
+      '.pc-approval-sub{margin-top:4px;font-size:12px;color:var(--dsw-alias-label-secondary)}',
+      '.pc-approval-cmd{margin-top:6px;padding:6px 8px;border-radius:8px;background:var(--dsw-alias-bg-layer-3);font-family:var(--dsw-font-code,ui-monospace,monospace);font-size:11px;line-height:1.45;color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-all}',
+      '.pc-foot-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px}',
       '.pc-persona{color:var(--dsw-alias-label-secondary)}',
       '.pc-dim{color:var(--dsw-alias-label-tertiary)}',
       '.pc-sep{color:var(--dsw-alias-border-l3)}',
