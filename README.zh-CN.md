@@ -4,7 +4,7 @@
 
 **人设圈**让同一个 DeepSeek Harness 实例里的各个对话框（会话）互相认识、互相说话。每个会话都有一张名片：编号、昵称、人设、能力；可以发消息、交朋友、派活，也可以开同人设的分身。
 
-> 状态：**0.5.8 —— 测试版**。Host 与网页面板都已可用，但 0.x 之间接口和存储格式仍可能变动。
+> 状态：**0.5.12 —— 测试版**。Host 与网页面板都已可用，但 0.x 之间接口和存储格式仍可能变动。
 
 ## 为什么要有它
 
@@ -57,7 +57,9 @@ DSH 里常常同时跑着很多会话：不同工作区、不同人设、不同�
 
 ### 分身
 
-`circle_spawn_clone` 会用同样的模式和工作目录开一个新会话，复制调用者的会话级人设选择，命名为“昵称#2”，并记一条休眠的上下级关系。可以用 `preset` 给分身换模式，或用 `model`（`"provider/model"` 或 `{provider, model, reasoningEffort?}`）指定模型——它走和输入框切模型同一条 `sessionController.selectModel` 路径，会话启用前就会校验路由。它**不会被唤醒**：打开那个对话不花 token，而它一开机就能在系统提示里看到自己的名片。
+分身是**开关技能，默认关闭**：用户在人设圈面板底部打开「允许分身」，或执行 `/circle config clone on`（`settings.json` 的 `cloneEnabled`）之后，agent 才能主动开下级对话框；关着时 `circle_spawn_clone` 会直接被拒并提示去开开关。
+
+`circle_spawn_clone` 会用同样的模式和工作目录开一个新会话，复制调用者的会话级人设选择，命名为“昵称#2”（多个分身自动递增编号），挂入对应工作区并记一条休眠的上下级关系。可以用 `preset` 给分身换模式，或用 `model`（`"provider/model"` 或 `{provider, model, reasoningEffort?}`）指定模型——它走和输入框切模型同一条 `sessionController.selectModel` 路径，会话启用前就会校验路由。默认发一条初始化说明唤醒首轮（`wake=false` 可只建不唤醒，但空白会话在 GUI 左侧栏暂不显示）。
 
 ### 跨工作区发现
 
@@ -81,7 +83,8 @@ DSH 里常常同时跑着很多会话：不同工作区、不同人设、不同�
 工作模式多了任务清单和审批通道：
 
 * `circle_send kind=task` 开一个带编号的任务（`T<n>`）；接收方用 `kind=report` 回执结单（自动结），或用 `circle_task action=done|block`。未结任务会注入双方的系统提示，`/circle log` 可翻历史。
-* **审批沿上级链上溯**：下级会话撞到权限询问时，插件拦截 `approval/request`，沿上级链一路转到**根会话**（没有上级的那个），把工具、原因、命令以 `kind=approval` 写进它的信箱，并扣住原请求等根会话决定；中间层只收到"已转交"提示（被动通知、不唤醒、不能批）。根会话自己若是别人的下级，决定会沿链传回去。
+* **审批沿上级链上溯，但只管"派出去的活"**：下级会话在**执行上级派来的任务**时撞到权限询问（这一轮由 `kind=task` 消息发起），插件才拦截 `approval/request`，沿上级链一路转到**根会话**（没有上级的那个），把任务编号、工具、原因、命令以 `kind=approval` 写进它的信箱，并扣住原请求等根会话决定；中间层只收到"已转交"提示（被动通知、不唤醒、不能批）。根会话自己若是别人的下级，决定会沿链传回去。
+* 用户在对话框里**自己聊天**撞出来的权限询问（本轮不是派活）不转发，留在那个会话走宿主原生审批框，根会话完全不参与。想恢复"全都转"就用 `/circle config tasksonly off`（或 settings.json 里 `approvalTaskTurnsOnly: false`）。
 * **任务可以拆**：把上级派给你的任务转派给下级时带上 `parentTaskId`（你的任务编号），子任务全部结单后插件会以你的名义自动给上级发一条汇总回执并结掉父任务，逐层上卷；没结完时你只收到被动状态。拆活后不用手写汇报。
 * 根会话用面板按钮（「允许一次」/「拒绝」）或 `/circle approve A1 allow|deny` 决定（agent 也可用 `circle_approve` 工具）；非根会话无权决定。
 * **回落**可在面板切换：*一直等*（默认，挂起到有人决定）、*回落弹窗*（超时交回原生审批框）、*超时拒绝*。命令侧用 `/circle config fallback …`，`/circle config timeout <秒>` 调等待时长。
@@ -102,7 +105,7 @@ DSH 里常常同时跑着很多会话：不同工作区、不同人设、不同�
 
 * 按工作区分组、可折叠、带未读角标；
 * 每张卡片显示人设、模式、关系；
-* 一键切换 闲聊 / 我是上级 / 我是下级；
+* 一键切换关系（按"对方是我的谁"读）：无（闲聊）/ 我的上级 / 我的下级；
 * 展开消息流、标记已读、跳到对方对话框。
 
 面板通过会话命令（`/circle …`）与 Host 通讯，不需要私有 RPC 通道。
@@ -144,13 +147,15 @@ bundle 通过 `cordis.patch.yml` 声明自己：
 | `circle_list` | 所有会话的名片：编号、昵称、人设、能力（`tags`/`about`/模式/模型）、在线/冷、关系、未读。 |
 | `circle_find` | 按 `need` 检索"谁会做某事"（标签、擅长、备注、人设、模式、工作区加权）。 |
 | `circle_send` | 发 `chat` / `task` / `report` / `notice`，会唤醒对方（受线程与预算约束）。 |
+| `circle_task` | 查看手上的任务（`list`），或把任务结为完成/卡住（`done` / `block`）。 |
 | `circle_inbox` | 读信箱，可只看未读、标记已读、按来源过滤。 |
 | `circle_profile` | 读/改自己的名片（昵称、人设、`about`、`tags`、备注），改完通知其他会话；`refresh` 重采能力快照。 |
 | `circle_impression` | 设置/读取对某人的印象关键词。 |
 | `circle_relation` | 查看/设置与对方的关系模式（上下级由用户设定）。 |
 | `circle_spawn_clone` | 开一个同人设分身会话，关系为休眠上下级。 |
+| `circle_approve` | 根会话决定转交上来的下级审批（`allow` / `deny`）。 |
 
-斜杠命令：`/circle list | log <对方> [n] | mode <对方> <chat|work> [me|<对方>] | read <对方>`，也是面板的后端。
+斜杠命令：`/circle list | log <对方> [n] | mode <对方> <chat|work> [me|<对方>] | read <对方> | approve <编号> <allow|deny> | config …`，也是面板的后端。
 
 ## 数据
 
@@ -158,16 +163,29 @@ bundle 通过 `cordis.patch.yml` 声明自己：
 
 | 文件 | 内容 |
 |---|---|
-| `cards.json` | 会话名片 + `nextShortId`。 |
+| `cards.json` | 会话名片 + `next`。 |
 | `relations.json` | 每对会话的 `mode` / `superiorId` / `origin` / `dormant`。 |
 | `impressions.json` | 印象关键词与备注。 |
 | `threads.json` | 对话线程（`hops`、`closedAt` 等）。 |
-| `wakes.json` | 唤醒预算时间戳。 |
+| `tasks.json` | 工作模式任务记录（`open` / `done` / `blocked`）。 |
+| `approvals.json` | 转发到根会话的审批记录。 |
+| `settings.json` | 审批转发与超时回落配置。 |
 | `inbox/<sessionId>.json` | 每个会话的信箱（上限 200 条）。 |
 
 写入是原子的（临时文件 + 重命名），多进程共用一个目录也基本安全。
 
 ## 调参
+
+行为开关存在 `settings.json`（面板或 `/circle config …` 写入）：
+
+| 键 | 默认 | 含义 |
+|---|---|---|
+| `cloneEnabled` | `false` | 允许 agent 主动开下级对话框（`/circle config clone on`） |
+| `approvalForward` | `true` | 审批沿上级链转发到根会话 |
+| `approvalTaskTurnsOnly` | `true` | 只转派活期间产生的审批 |
+| `approvalFallback` | `"wait"` | 根会话不决定时：`wait` / `native` / `reject` |
+| `approvalTimeoutMs` | 5 分钟 | 超时判断时长 |
+| `approvalTrace` | `false` | 把审批处理的早退分支写进 `approval-debug.log` |
 
 `lib/config.js`：
 
@@ -195,6 +213,11 @@ MIT —— 见 [LICENSE](./LICENSE)。
 
 ## 更新日志
 
+* **0.5.12** —— 分身改成开关技能：`cloneEnabled` 默认**关闭**，用户在人设圈面板打开「允许分身」或 `/circle config clone on` 之后，agent 才能主动开下级对话框；关闭时调用会被拒绝并提示去开开关。审批排查日志也改成开关（`/circle config trace on|off`，默认关闭），不再无条件写 `approval-debug.log`。名片元信息改两行排版（第一行人设 + 标签；第二行模式、模型与关系），面板加宽，长模型名和标签不再挤成一团。
+* **0.5.11** —— 审批卡片显示**具体操作内容**：宿主的审批事件只带工具名和 callId，插件现在按 callId 回查那次工具调用，把命令原文（pwsh/bash）、文件路径与写入/修改内容的前几行一起塞进转发信和面板卡片，用户能直接看到"要写哪行代码/跑哪条命令"再决定放不放行。
+* **0.5.10** —— 审批只转发"派出去的活"：下级对话框里**用户自己聊天**撞出来的权限询问不再转到根会话（留在本会话走原生审批框），只有由 `kind=task` 消息发起的那一轮才沿链上溯，转发的请求里带上任务编号；`/circle config tasksonly off` 可恢复"全都转"。
+* **0.5.9** —— 分身默认可见：新建会话是「空白会话」，GUI 左侧栏只显示跑过第一轮的会话，所以 circle_spawn_clone 默认给分身发一条初始化说明、跑一轮让它出现在列表里（wake:false 可关掉，但那样左侧栏看不到）；同时修正「建了会话却在侧栏找不到」的困惑。关系选择改为按「对方是我的谁」来读：无 / 我的上级 / 我的下级，卡片不再显示「（分身层级，休眠中）」括号——休眠与否不影响用户操作，没必要占位置。
+
 * **0.5.8** —— 分身会挂到工作区（左侧栏可见）：`circle_spawn_clone` 创建后自动 `attachSession` 到 cwd 对应的工作区，并每 30 秒巡检补挂没有归属的活会话；此前用 API 建的会话只存在于宿主存储里，GUI 左侧栏看不到。
 
 * **0.5.7** —— `circle_spawn_clone` 可指定分身模型：`model` 传 `"provider/model"` 或 `{provider, model, reasoningEffort?}`；路由会先校验（未知 provider/model 在开会话前就失败，不留空壳），`circle_list` 会显示分身模型。本版未提交。
@@ -205,3 +228,4 @@ MIT —— 见 [LICENSE](./LICENSE)。
 * **0.5.2** —— 归档对话框不再出现在 `circle_list` / 面板 / 系统提示里；给归档会话发消息会直接提示"已归档，无法唤醒"。
 * **0.5.1** —— 能力认知：名片新增 `about` / `tags` 与能力快照；新增 `circle_find`；能力变化 30 秒内被动广播给其他会话；系统提示带上工作上下级的能力摘要；README 许可改为 MIT。
 * **0.5.0** —— 首次公开发布：名片、闲聊/工作模式、印象、分身、跨工作区发现、对话线程、网页面板。
+

@@ -4,7 +4,7 @@
 
 **Persona Circle** (人设圈) lets the conversations (sessions) inside one DeepSeek Harness instance talk to each other. Every session gets a card — short id, nickname, persona, capabilities — and can message, befriend, delegate to, or clone other sessions.
 
-> Status: **0.5.6 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
+> Status: **0.5.12 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
 
 ## Why
 
@@ -59,7 +59,9 @@ Up to 8 keywords per peer plus a one-line note. The system prompt tells each age
 
 ### Clones
 
-`circle_spawn_clone` creates a new session with the same agent preset / working directory, copies the caller's session-level persona choice, names it `nickname#2`, and records a dormant superior/subordinate relation. Pass `preset` to give the clone a different mode, or `model` (`"provider/model"` or `{provider, model, reasoningEffort?}`) to pin its model — it goes through the same `sessionController.selectModel` path as the composer's model switcher, so the model is validated before the session is used. It is **not woken up** — opening that conversation costs nothing, and it already sees its own card in its system prompt.
+Spawning is a **switch, off by default**: an agent cannot create subordinate dialogs on its own until the user enables “允许分身” in the panel footer or runs `/circle config clone on` (`cloneEnabled` in `settings.json`). With the switch off, `circle_spawn_clone` is rejected with an explanatory message.
+
+`circle_spawn_clone` creates a new session with the same agent preset / working directory, copies the caller's session-level persona choice, names it `nickname#2` (incrementing automatically for further clones), attaches it to the workspace, and records a dormant superior/subordinate relation. Pass `preset` to give the clone a different mode, or `model` (`"provider/model"` or `{provider, model, reasoningEffort?}`) to pin its model — it goes through the same `sessionController.selectModel` path as the composer's model switcher, so the model is validated before the session is used. By default it sends an initialization note to run the first turn so the session appears in the GUI sidebar (`wake: false` creates it without waking, leaving it hidden until its first turn).
 
 ### Cross-workspace discovery
 
@@ -84,9 +86,11 @@ Work mode gets a task list and an approval channel:
 
 * `circle_send kind=task` opens a numbered task (`T<n>`); the receiver settles it with `kind=report` (auto-closes), or with `circle_task action=done|block`. Open tasks are injected into both system prompts, and `/circle log` prints the history.
 * **Tasks can be split.** When you re-delegate a task you received, pass `parentTaskId` (your task number). Once every child task is settled, the plugin automatically sends a summary report up to your superior in your name, closes the parent task, and keeps rolling upward. Until then you only get passive progress notices — no manual reporting after splitting.
-* **Approvals follow the chain of command.** When a subordinate session hits a permission prompt, the `approval/request` event is intercepted: the request is walked up the superior chain to the **root** session (the one with no superior), written into its inbox as `kind=approval` with the tool, reason and command, and the original request is held until the root decides. Intermediate sessions only get a “forwarded” notice. A root session that is itself a subordinate passes the decision back down the chain.
+* **Approvals follow the chain of command — but only for dispatched work.** When a subordinate session hits a permission prompt *while working on a task its superior dispatched* (the turn started from a `kind=task` message), the `approval/request` event is intercepted: the request is walked up the superior chain to the **root** session (the one with no superior), written into its inbox as `kind=approval` with the task number, tool, reason and command, and the original request is held until the root decides. Intermediate sessions only get a “forwarded” notice. A root session that is itself a subordinate passes the decision back down the chain.
+* A permission prompt raised by the **user's own conversation** in that dialog (no dispatched task behind the current turn) is not forwarded at all — it stays in that session as the host's native approval dialog, and the root session never sees it. Set `approvalTaskTurnsOnly: false` in `settings.json` (or `/circle config`) to forward every prompt regardless of origin.
 * The root decides with the panel buttons (“允许一次” / “拒绝”) or `/circle approve A1 allow|deny` (also available to the agent as `circle_approve`). Non-root sessions cannot decide.
 * **Fallback** when nobody answers within 5 minutes is configurable from the panel: *wait* (block until someone decides — default), *native* (fall back to the normal approval dialog), *reject* (deny on timeout). `/circle config fallback …` does the same from the agent side, and `/circle config timeout <seconds>` tunes the wait.
+* **Tracing** (debugging only, off by default): `/circle config trace on` makes the handler append every early-exit decision to `approval-debug.log` in the card directory; `/circle config trace off` stops it.
 
 ### Capabilities: who can do what
 
@@ -104,7 +108,7 @@ A “人设圈 · N” pill sits in the composer dock (N = unread). It opens an 
 
 * peers grouped by workspace, collapsible, unread badges;
 * persona + mode + relationship chips per card;
-* buttons to switch chat / “I am superior” / “I am subordinate”;
+* buttons to pick the relation from your side: none (chat) / “my superior” / “my subordinate”;
 * expandable message log, “mark read”, “jump to that conversation”.
 
 The panel talks to the host through a session command (`/circle …`), so it needs no private RPC channel.
@@ -152,8 +156,9 @@ After changing host-side files, reload the plugin (disable + enable) so the new 
 | `circle_impression` | Set / get impression keywords about a peer. |
 | `circle_relation` | List / set relation mode with a peer (setting hierarchy is user-level). |
 | `circle_spawn_clone` | Create a same-persona clone session, linked with a dormant hierarchy. |
+| `circle_approve` | Decide a forwarded subordinate approval from the root session (`allow` / `deny`). |
 
-Slash command: `/circle list | log <peer> [n] | mode <peer> <chat|work> [me|<peer>] | read <peer>` — also the panel’s backend.
+Slash command: `/circle list | log <peer> [n] | mode <peer> <chat|work> [me|<peer>] | read <peer> | approve <id> <allow|deny> | config …` — also the panel’s backend.
 
 ## Storage
 
@@ -161,17 +166,29 @@ Everything lives under `$DSH_HOME/storages/persona-circle/` (override with `stor
 
 | File | Content |
 |---|---|
-| `cards.json` | Session cards + `nextShortId`. |
+| `cards.json` | Session cards + `next`. |
 | `relations.json` | `mode`, `superiorId`, `origin`, `dormant` per pair. |
 | `impressions.json` | Keywords and notes. |
 | `threads.json` | Dialog threads (`hops`, `closedAt`, …). |
 | `tasks.json` | Work-mode tasks (`open` / `done` / `blocked`). |
-| `wakes.json` | Wake budget timestamps. |
+| `approvals.json` | Relayed approval records. |
+| `settings.json` | Approval forwarding and fallback settings. |
 | `inbox/<sessionId>.json` | Per-session mailbox (capped at 200 messages). |
 
 Writes are atomic (`tmp` + rename); multiple processes can share the same directory reasonably safely.
 
 ## Tuning
+
+Behaviour switches live in `settings.json` (written by the panel or `/circle config …`):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `cloneEnabled` | `false` | let agents spawn subordinate dialogs (`/circle config clone on`) |
+| `approvalForward` | `true` | forward on-chain approvals to the root session |
+| `approvalTaskTurnsOnly` | `true` | only forward approvals raised while working on a dispatched task |
+| `approvalFallback` | `"wait"` | `wait` / `native` / `reject` when the root does not answer |
+| `approvalTimeoutMs` | 5 min | how long the fallback waits |
+| `approvalTrace` | `false` | append approval handler decisions to `approval-debug.log` |
 
 `lib/config.js`:
 
@@ -199,6 +216,10 @@ MIT — see [LICENSE](./LICENSE).
 
 ## Changelog
 
+* **0.5.12** — cloning is now an opt-in switch: `cloneEnabled` defaults to **off**, so an agent can no longer spawn subordinate dialogs unless the user turns on “允许分身” in the panel (or `/circle config clone on`); the refusal message says where to flip it. Approval tracing is also a switch (`/circle config trace on|off`, default off) instead of always writing `approval-debug.log`. The peer card meta line was redesigned into two rows (persona and tag chips on the first row; mode, model and relation on the second) and the panel is wider, so long model ids and tag lists no longer squeeze.
+* **0.5.11** — the approval card now shows **what exactly is being approved**: the host's approval event only carries the tool name and a callId, so the plugin looks the call up and puts the command text (pwsh/bash), the file path and the first lines of what is being written/edited into both the relayed letter and the panel card, so the user can see the line of code before allowing.
+* **0.5.10** — approvals only escalate for dispatched work: a permission prompt raised by the user's own conversation in a subordinate dialog is no longer forwarded to the root session (it stays as the host's native dialog); only turns started from a `kind=task` message follow the chain, and the relayed request now carries the task number. `/circle config tasksonly on|off` switches it back.
+* **0.5.9** — Spawned clones show up by default: a brand-new session is *blank*, and the GUI sidebar only lists sessions that have run at least one turn, so circle_spawn_clone now sends the clone an initialization note and lets it run one turn (wake:false opts out, but then it stays hidden). The relation picker now reads from your side — none / my superior / my subordinate — and the card no longer appends the dormant parenthetical, since dormancy never changes what you can do.
 * **0.5.8** — Spawned clones are attached to a workspace so they show up in the left sidebar: `circle_spawn_clone` calls `attachSession` on the cwd workspace, and a 30s tick re-attaches live sessions with no workspace. Sessions created through the API only live in the host store, so the GUI never listed them.
 
 * **0.5.7** — `circle_spawn_clone` can pin the clone's model: pass `model` as `"provider/model"` or `{provider, model, reasoningEffort?}`; the route is validated (unknown provider/model fails before a session is left behind) and `circle_list` shows the clone's model. No commit yet.
@@ -209,3 +230,4 @@ MIT — see [LICENSE](./LICENSE).
 * **0.5.2** — archived dialogs are hidden from `circle_list`, the panel and the system prompt; sending to an archived session now fails with a clear "archived, cannot wake" message.
 * **0.5.1** — capability awareness: `about` / `tags` + capability snapshot on cards; new `circle_find`; capability changes are broadcast passively to peers within ~30 s; system prompt shows capability summaries for work relationships; README license set to MIT.
 * **0.5.0** — first public release: cards, chat/work modes, impressions, clones, cross-workspace discovery, dialog threads, Web panel.
+

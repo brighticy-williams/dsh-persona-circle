@@ -12,8 +12,7 @@ window.__ModuleLoader__.load({
     const HIDDEN_TOOLS = [
       'circle_list', 'circle_send', 'circle_inbox', 'circle_profile',
       'circle_impression', 'circle_relation', 'circle_find',
-      'circle_spawn_clone', 'circle_task_create', 'circle_task_update', 'circle_task_list',
-      'circle_approve'
+      'circle_spawn_clone', 'circle_task', 'circle_approve'
     ]
 
     /* ------------------------------------------------------------ state */
@@ -98,8 +97,10 @@ window.__ModuleLoader__.load({
     }
 
     /* -------------------------------------------------------------- bits */
-    function chip(text, tone) {
-      return h('span', { className: 'pc-chip' + (tone ? ' pc-chip-' + tone : '') }, text)
+    function chip(text, tone, key) {
+      const props = { className: 'pc-chip' + (tone ? ' pc-chip-' + tone : '') }
+      if (key !== undefined) props.key = key
+      return h('span', props, text)
     }
 
     function personaLine(persona) {
@@ -143,14 +144,18 @@ window.__ModuleLoader__.load({
       const s = props.state
       const openLog = s.log && s.log.peer && s.log.peer.shortId === peer.shortId
       const busy = s.busy
-      const work = peer.mode === 'work' && !peer.dormant
-      const relationText = work
+      const activeWork = peer.mode === 'work' && !peer.dormant
+      const dormantWork = peer.mode === 'work' && Boolean(peer.dormant)
+      // 关系标签从"对方是我的谁"来读：我的上级 / 我的下级；分身默认休眠时标明休眠，点击对应工作按钮即可激活。
+      const relationText = activeWork
         ? peer.superior === 'me'
-          ? '工作 · 我是上级'
-          : '工作 · 我是下级'
-        : peer.dormant
-          ? '闲聊（层级休眠）'
-          : '闲聊'
+          ? '工作·我的下级'
+          : '工作·我的上级'
+        : dormantWork
+          ? peer.superior === 'me'
+            ? '休眠·我的下级'
+            : '休眠·我的上级'
+          : '无'
 
       const buttons = [
         h(
@@ -158,33 +163,33 @@ window.__ModuleLoader__.load({
           {
             key: 'chat',
             type: 'button',
-            className: 'pc-btn' + (!work ? ' pc-btn-on' : ''),
+            className: 'pc-btn' + (!activeWork && !dormantWork ? ' pc-btn-on' : ''),
             disabled: busy === peer.shortId + ':mode',
             onClick: () => act(peer.shortId + ':mode', () => run('mode ' + peer.shortId + ' chat'))
           },
-          '闲聊'
-        ),
-        h(
-          'button',
-          {
-            key: 'up',
-            type: 'button',
-            className: 'pc-btn' + (work && peer.superior === 'me' ? ' pc-btn-on' : ''),
-            disabled: busy === peer.shortId + ':mode',
-            onClick: () => act(peer.shortId + ':mode', () => run('mode ' + peer.shortId + ' work me'))
-          },
-          '我是上级'
+          '无'
         ),
         h(
           'button',
           {
             key: 'down',
             type: 'button',
-            className: 'pc-btn' + (work && peer.superior !== 'me' ? ' pc-btn-on' : ''),
+            className: 'pc-btn' + (activeWork && peer.superior !== 'me' ? ' pc-btn-on' : ''),
             disabled: busy === peer.shortId + ':mode',
             onClick: () => act(peer.shortId + ':mode', () => run('mode ' + peer.shortId + ' work ' + peer.shortId))
           },
-          '我是下级'
+          '工作：我的上级'
+        ),
+        h(
+          'button',
+          {
+            key: 'up',
+            type: 'button',
+            className: 'pc-btn' + (activeWork && peer.superior === 'me' ? ' pc-btn-on' : ''),
+            disabled: busy === peer.shortId + ':mode',
+            onClick: () => act(peer.shortId + ':mode', () => run('mode ' + peer.shortId + ' work me'))
+          },
+          '工作：我的下级'
         ),
         h(
           'button',
@@ -241,13 +246,21 @@ window.__ModuleLoader__.load({
           'div',
           { className: 'pc-card-sub' },
           personaLine(peer.persona),
+          ((peer.tags && peer.tags.length ? peer.tags : peer.capabilities && peer.capabilities.tags) || [])
+            .slice(0, 4)
+            .map((tag) => chip('#' + tag, 'tag', 'tag:' + tag))
+        ),
+        h(
+          'div',
+          { className: 'pc-card-sub' },
           peer.capabilities && peer.capabilities.preset ? chip('模式 ' + peer.capabilities.preset) : null,
           peer.capabilities && peer.capabilities.model ? chip(peer.capabilities.model) : null,
-          (peer.tags || []).slice(0, 4).map((tag) => chip('#' + tag, 'tag')),
           h('span', { className: 'pc-sep' }, '·'),
           h('span', { className: 'pc-dim' }, relationText)
         ),
-        peer.about ? h('div', { className: 'pc-about' }, '擅长：' + peer.about) : null,
+        peer.about || (peer.capabilities && peer.capabilities.about)
+          ? h('div', { className: 'pc-about' }, '擅长：' + (peer.about || peer.capabilities.about))
+          : null,
         h('div', { className: 'pc-card-actions' }, buttons),
         openLog
           ? h(
@@ -394,6 +407,9 @@ window.__ModuleLoader__.load({
                         (a.toolName || '工具') + (a.reason ? ' · ' + a.reason : '')
                       ),
                       a.command ? h('div', { className: 'pc-approval-cmd' }, a.command) : null,
+                      a.detail && a.detail !== a.command
+                        ? h('pre', { className: 'pc-approval-detail' }, a.detail)
+                        : null,
                       h(
                         'div',
                         { className: 'pc-card-actions' },
@@ -485,8 +501,32 @@ window.__ModuleLoader__.load({
             h(
               'div',
               null,
-              '关系模式只能由你手动指定：闲聊 / 我是上级 / 我是下级。消息收发由对话里的 circle_send、circle_inbox 承担。' +
+              '关系模式只能由你手动指定：无（闲聊）/ 我的上级 / 我的下级。消息收发由对话里的 circle_send、circle_inbox 承担。' +
                 (hiddenArchived > 0 ? ' 已隐藏 ' + hiddenArchived + ' 个归档对话框。' : '')
+            ),
+            h(
+              'div',
+              { className: 'pc-foot-row' },
+              h('span', null, '允许分身：'),
+              ['on', 'off'].map((v) =>
+                h(
+                  'button',
+                  {
+                    key: 'clone-' + v,
+                    type: 'button',
+                    className:
+                      'pc-btn' +
+                      ((s.data && s.data.settings ? s.data.settings.cloneEnabled === (v === 'on') : false)
+                        ? ' pc-btn-on'
+                        : ''),
+                    disabled: s.busy === 'cfg:clone',
+                    onClick: () => act('cfg:clone', () => run('config clone ' + v)),
+                    title: v === 'on' ? '允许 agent 主动开同人设分身' : '禁止 agent 自己开分身（默认）'
+                  },
+                  v === 'on' ? '开' : '关'
+                )
+              ),
+              h('span', { className: 'pc-dim' }, '关着时 agent 不能主动开下级对话框')
             ),
             h(
               'div',
@@ -536,7 +576,7 @@ window.__ModuleLoader__.load({
       '.pc-card{border:1px solid var(--dsw-alias-border-l2);border-radius:10px;padding:10px;background:var(--dsw-alias-bg-layer-2)}',
       '.pc-card-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
       '.pc-name{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}',
-      '.pc-card-sub{margin-top:4px;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary)}',
+      '.pc-card-sub{margin-top:4px;display:flex;align-items:center;gap:6px;row-gap:4px;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary)}',
       '.pc-card-actions{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}',
       '.pc-btn{height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer}',
       '.pc-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
@@ -563,6 +603,7 @@ window.__ModuleLoader__.load({
       '.pc-approval-title{font-size:13px;font-weight:600;color:var(--dsw-alias-state-warn-primary)}',
       '.pc-approval-sub{margin-top:4px;font-size:12px;color:var(--dsw-alias-label-secondary)}',
       '.pc-approval-cmd{margin-top:6px;padding:6px 8px;border-radius:8px;background:var(--dsw-alias-bg-layer-3);font-family:var(--dsw-font-code,ui-monospace,monospace);font-size:11px;line-height:1.45;color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-all}',
+      '.pc-approval-detail{margin:6px 0 0;padding:6px 8px;max-height:220px;overflow:auto;border-radius:8px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);font-family:var(--dsw-font-code,ui-monospace,monospace);font-size:11px;line-height:1.45;color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-all}',
       '.pc-foot-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px}',
       '.pc-persona{color:var(--dsw-alias-label-secondary)}',
       '.pc-dim{color:var(--dsw-alias-label-tertiary)}',
