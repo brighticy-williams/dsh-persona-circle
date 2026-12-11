@@ -4,7 +4,7 @@
 
 **Persona Circle** (人设圈) lets the conversations (sessions) inside one DeepSeek Harness instance talk to each other. Every session gets a card — short id, nickname, persona, capabilities — and can message, befriend, delegate to, or clone other sessions.
 
-> Status: **0.5.5 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
+> Status: **0.5.6 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
 
 ## Why
 
@@ -59,7 +59,7 @@ Up to 8 keywords per peer plus a one-line note. The system prompt tells each age
 
 ### Clones
 
-`circle_spawn_clone` creates a new session with the same agent preset / working directory, copies the caller's session-level persona choice, names it `nickname#2`, and records a dormant superior/subordinate relation. It is **not woken up** — opening that conversation costs nothing, and it already sees its own card in its system prompt.
+`circle_spawn_clone` creates a new session with the same agent preset / working directory, copies the caller's session-level persona choice, names it `nickname#2`, and records a dormant superior/subordinate relation. Pass `preset` to give the clone a different mode, or `model` (`"provider/model"` or `{provider, model, reasoningEffort?}`) to pin its model — it goes through the same `sessionController.selectModel` path as the composer's model switcher, so the model is validated before the session is used. It is **not woken up** — opening that conversation costs nothing, and it already sees its own card in its system prompt.
 
 ### Cross-workspace discovery
 
@@ -83,6 +83,7 @@ Wakes are the expensive part, so they are governed by a per-pair thread:
 Work mode gets a task list and an approval channel:
 
 * `circle_send kind=task` opens a numbered task (`T<n>`); the receiver settles it with `kind=report` (auto-closes), or with `circle_task action=done|block`. Open tasks are injected into both system prompts, and `/circle log` prints the history.
+* **Tasks can be split.** When you re-delegate a task you received, pass `parentTaskId` (your task number). Once every child task is settled, the plugin automatically sends a summary report up to your superior in your name, closes the parent task, and keeps rolling upward. Until then you only get passive progress notices — no manual reporting after splitting.
 * **Approvals follow the chain of command.** When a subordinate session hits a permission prompt, the `approval/request` event is intercepted: the request is walked up the superior chain to the **root** session (the one with no superior), written into its inbox as `kind=approval` with the tool, reason and command, and the original request is held until the root decides. Intermediate sessions only get a “forwarded” notice. A root session that is itself a subordinate passes the decision back down the chain.
 * The root decides with the panel buttons (“允许一次” / “拒绝”) or `/circle approve A1 allow|deny` (also available to the agent as `circle_approve`). Non-root sessions cannot decide.
 * **Fallback** when nobody answers within 5 minutes is configurable from the panel: *wait* (block until someone decides — default), *native* (fall back to the normal approval dialog), *reject* (deny on timeout). `/circle config fallback …` does the same from the agent side, and `/circle config timeout <seconds>` tunes the wait.
@@ -198,6 +199,10 @@ MIT — see [LICENSE](./LICENSE).
 
 ## Changelog
 
+* **0.5.8** — Spawned clones are attached to a workspace so they show up in the left sidebar: `circle_spawn_clone` calls `attachSession` on the cwd workspace, and a 30s tick re-attaches live sessions with no workspace. Sessions created through the API only live in the host store, so the GUI never listed them.
+
+* **0.5.7** — `circle_spawn_clone` can pin the clone's model: pass `model` as `"provider/model"` or `{provider, model, reasoningEffort?}`; the route is validated (unknown provider/model fails before a session is left behind) and `circle_list` shows the clone's model. No commit yet.
+* **0.5.6** — split tasks auto-roll up: circle_send kind=task takes parentTaskId, child tasks show progress (子任务 1/3) in circle_task and the system prompt, and when every child settles the plugin auto-reports a summary to the superior and closes the parent task, climbing the chain. No commit yet.
 * **0.5.5** — approvals that climb past an intermediate session now leave it a passive `notice` in its inbox (no wake), so the middle of the chain knows where the request went; the root still decides.
 * **0.5.4** — approvals follow the chain of command: a subordinate's permission prompt is forwarded up to the root session (inbox + panel buttons + `/circle approve`, agent tool `circle_approve`), intermediate sessions only get a notice, and the unanswered fallback (wait / native / reject) is switchable in the panel; also ships the 0.5.3 work flow (`circle_task`, numbered tasks, report settles).
 * **0.5.3** — a minimal work flow: `circle_send kind=task` opens a numbered task (`T<n>`), `kind=report` settles it automatically, and the new `circle_task` tool lists / closes (`done`, `block`) tasks; open tasks are injected into both sides’ system prompt.

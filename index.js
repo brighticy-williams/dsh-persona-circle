@@ -11,6 +11,7 @@ import { CONFIG, storageRoot } from './lib/config.js'
 import { Store } from './lib/store.js'
 import { ensureCard } from './lib/core.js'
 import { broadcastCapabilityChanges, refreshLiveCards } from './lib/capabilities.js'
+import { reconcileLooseSessions } from './lib/workspace.js'
 import { installApprovals } from './lib/approval.js'
 import { buildTools } from './lib/tools.js'
 import { buildCircleCommand } from './lib/command.js'
@@ -142,6 +143,12 @@ export function apply(ctx, config = {}) {
         await broadcastCapabilityChanges(ctx, store)
       } catch {
         /* refresh is best effort */
+      }
+      try {
+        // 补挂没有工作区归属的会话（否则 GUI 左侧栏里看不见它们）
+        await reconcileLooseSessions(ctx, store)
+      } catch {
+        /* reconciliation is best effort */
       }
     }
     const timer = setInterval(() => void tick(), 30000)
