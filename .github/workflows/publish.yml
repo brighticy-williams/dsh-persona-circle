@@ -1,0 +1,42 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # 必须与 npm Trusted Publisher 里填的 Environment name 完全一致
+    environment: dsh-persona-circle CI
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Upgrade npm for Trusted Publishing
+        run: npm install -g npm@latest
+
+      - name: Check tag matches package version
+        if: github.event_name == 'release'
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          if [ "v$VER" != "${{ github.event.release.tag_name }}" ]; then
+            echo "release tag ${{ github.event.release.tag_name }} does not match package.json v$VER"
+            exit 1
+          fi
+
+      - name: Syntax check
+        run: |
+          for f in index.js client.js lib/*.js; do node --check "$f"; done
+
+      - name: Publish
+        run: npm publish --provenance --access public
