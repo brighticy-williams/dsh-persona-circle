@@ -4,7 +4,7 @@
 
 **Persona Circle** (人设圈) lets the conversations (sessions) inside one DeepSeek Harness instance talk to each other. Every session gets a card — short id, nickname, persona, capabilities — and can message, befriend, delegate to, or clone other sessions.
 
-> Status: **0.5.12 — experimental / test release.** Host + Web panel work, but the API and the storage format may still change between 0.x versions.
+> Status: **0.6.0 — experimental / test release.** Requires **DSH 0.3.x** (`engines.dsh: ^0.3.0-rc.2`). Host + Web panel work, but the API and the storage format may still change between 0.x versions.
 
 ## Why
 
@@ -115,6 +115,18 @@ The panel talks to the host through a session command (`/circle …`), so it nee
 
 ## Install
 
+From npm (requires DSH 0.3.x):
+
+```
+plugin_manager action=install_bundle target=dsh-persona-circle
+```
+
+or with the CLI:
+
+```
+dsh plugin --profile <profile> add dsh-persona-circle
+```
+
 From a local checkout:
 
 ```
@@ -216,6 +228,9 @@ MIT — see [LICENSE](./LICENSE).
 
 ## Changelog
 
+* **0.6.0** — first npm release (`dsh-persona-circle`); declares `engines.dsh: ^0.3.0-rc.2`, so it installs only on DSH 0.3.x. Ships the 0.5.13 approval-forwarding fix for DSH 0.3.0-rc.2 and the 0.5.14 pending-approval auto-popup reminder.
+* **0.5.14** — pending-approval reminder: the Web client polls a tiny `/circle pending` signal (every 5 s, only while the page is visible); when a new approval is forwarded to the current dialog the Persona Circle panel **pops open by itself** and the composer pill turns amber (“人设圈 · 待审批 N”). Closing the panel does not re-open it for the same approval; only a new approval id alerts again. Unread counts on the pill now refresh live as well.
+* **0.5.13** — approval forwarding works again on DSH 0.3.0-rc.2: the new host appends `<system-reminder>` entries as `user/message` events right after the task letter, which made the "is this a delegated work turn?" check look at a reminder instead of the task and hand the approval back to the native popup on the subordinate. The check now skips host-injected reminder messages and reads the last real user message.
 * **0.5.12** — cloning is now an opt-in switch: `cloneEnabled` defaults to **off**, so an agent can no longer spawn subordinate dialogs unless the user turns on “允许分身” in the panel (or `/circle config clone on`); the refusal message says where to flip it. Approval tracing is also a switch (`/circle config trace on|off`, default off) instead of always writing `approval-debug.log`. The peer card meta line was redesigned into two rows (persona and tag chips on the first row; mode, model and relation on the second) and the panel is wider, so long model ids and tag lists no longer squeeze.
 * **0.5.11** — the approval card now shows **what exactly is being approved**: the host's approval event only carries the tool name and a callId, so the plugin looks the call up and puts the command text (pwsh/bash), the file path and the first lines of what is being written/edited into both the relayed letter and the panel card, so the user can see the line of code before allowing.
 * **0.5.10** — approvals only escalate for dispatched work: a permission prompt raised by the user's own conversation in a subordinate dialog is no longer forwarded to the root session (it stays as the host's native dialog); only turns started from a `kind=task` message follow the chain, and the relayed request now carries the task number. `/circle config tasksonly on|off` switches it back.

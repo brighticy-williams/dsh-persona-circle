@@ -30,6 +30,9 @@ window.__ModuleLoader__.load({
     const listeners = new Set()
     let remote = null
     let ctxRef = null
+    // 已经提醒过的审批编号：用户手动关掉面板后，同一条审批不再反复弹；新审批（新编号）来了才再弹。
+    const alertedApprovals = new Set()
+    const POLL_MS = 5000
 
     function patch(next) {
       Object.assign(state, next)
@@ -118,14 +121,55 @@ window.__ModuleLoader__.load({
         if (sessionId && state.sessionId !== sessionId) patch({ sessionId, data: null, log: null })
       }, [sessionId])
 
+      // 轮询：有新转给本会话的审批就自动弹出面板提醒；未读数变了也顺手刷新药丸上的角标。
+      // 只在页面可见时轮询；走轻量的 /circle pending，不跑完整 list。
+      React.useEffect(() => {
+        if (!sessionId) return undefined
+        let alive = true
+        const tick = async () => {
+          if (!alive || state.sessionId !== sessionId) return
+          if (typeof document !== 'undefined' && document.hidden) return
+          try {
+            const sig = await run('pending')
+            if (!alive || state.sessionId !== sessionId) return
+            const ids = (sig && Array.isArray(sig.approvals) && sig.approvals) || []
+            const fresh = ids.filter((id) => !alertedApprovals.has(id))
+            for (const id of ids) alertedApprovals.add(id)
+            const data = state.data
+            const curIds = data ? ((data.pendingApprovals || []).map((a) => a.id).join(',')) : null
+            const nextIds = ids.join(',')
+            const curUnread = data ? data.totalUnread || 0 : null
+            const nextUnread = sig && typeof sig.unread === 'number' ? sig.unread : null
+            if (fresh.length) {
+              await refresh()
+              patch({ open: true })
+            } else if (data && (curIds !== nextIds || (nextUnread !== null && curUnread !== nextUnread))) {
+              await refresh()
+            }
+          } catch {
+            /* 轮询失败静默：会话还没就绪/宿主正忙都正常，下一轮再试 */
+          }
+        }
+        const timer = setInterval(() => { void tick() }, POLL_MS)
+        const onVisible = () => { if (typeof document === 'undefined' || !document.hidden) void tick() }
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible)
+        void tick()
+        return () => {
+          alive = false
+          clearInterval(timer)
+          if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible)
+        }
+      }, [sessionId])
+
       const unread = (s.data && s.data.totalUnread) || 0
-      const label = '人设圈' + (unread ? ' · ' + unread : '')
+      const pendingCount = ((s.data && s.data.pendingApprovals) || []).length
+      const label = '人设圈' + (pendingCount ? ' · 待审批 ' + pendingCount : unread ? ' · ' + unread : '')
       return h(
         'button',
         {
           type: 'button',
-          className: 'pc-pill' + (s.open ? ' pc-pill-on' : ''),
-          title: '人设圈：看看其他对话框，给它们发消息',
+          className: 'pc-pill' + (s.open ? ' pc-pill-on' : '') + (pendingCount ? ' pc-pill-alert' : ''),
+          title: pendingCount ? '有 ' + pendingCount + ' 个待审批等你决定' : '人设圈：看看其他对话框，给它们发消息',
           onClick: () => {
             const next = !state.open
             if (sessionId) patch({ sessionId })
@@ -566,6 +610,8 @@ window.__ModuleLoader__.load({
       '.pc-pill:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
       '.pc-pill-on{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
       '.pc-pill-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary)}',
+      '.pc-pill-alert{border-color:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-state-warn-primary);font-weight:600}',
+      '.pc-pill-alert .pc-pill-dot{background:var(--dsw-alias-state-warn-primary)}',
       '.pc-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:var(--dsw-alias-bg-mask-1);pointer-events:auto}',
       '.pc-panel{width:min(560px,92vw);max-height:min(80vh,720px);display:flex;flex-direction:column;border-radius:14px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);box-shadow:0 18px 48px rgba(0,0,0,.28);overflow:hidden}',
       '.pc-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--dsw-alias-border-l2)}',
