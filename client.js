@@ -190,6 +190,9 @@ window.__ModuleLoader__.load({
       const busy = s.busy
       const activeWork = peer.mode === 'work' && !peer.dormant
       const dormantWork = peer.mode === 'work' && Boolean(peer.dormant)
+      const delegate = (s.data && s.data.approvalDelegate) || null
+      const delegateToMe = Boolean(delegate && delegate.toId === peer.sessionId)
+      const myPriority = delegate && delegate.priority === 'above' ? 'above' : 'below'
       // 关系标签从"对方是我的谁"来读：我的上级 / 我的下级；分身默认休眠时标明休眠，点击对应工作按钮即可激活。
       const relationText = activeWork
         ? peer.superior === 'me'
@@ -234,6 +237,23 @@ window.__ModuleLoader__.load({
             onClick: () => act(peer.shortId + ':mode', () => run('mode ' + peer.shortId + ' work me'))
           },
           '工作：我的下级'
+        ),
+        h(
+          'button',
+          {
+            key: 'delegate',
+            type: 'button',
+            className: 'pc-btn' + (delegateToMe ? ' pc-btn-on' : ''),
+            disabled: busy === peer.shortId + ':delegate',
+            title: delegateToMe
+              ? '点击取消：我的审批不再转交给 TA 决定'
+              : '把我的权限审批转交给 TA 决定（当前优先级：' + (myPriority === 'above' ? '强于工作链' : '弱于工作链') + '）',
+            onClick: () =>
+              act(peer.shortId + ':delegate', () =>
+                run(delegateToMe ? 'delegate off' : 'delegate ' + peer.shortId + ' ' + myPriority)
+              )
+          },
+          delegateToMe ? '已转交审批' : '审批交TA'
         ),
         h(
           'button',
@@ -332,6 +352,14 @@ window.__ModuleLoader__.load({
     /* ------------------------------------------------------------- panel */
     function Panel() {
       const s = useStore()
+      const [inheritPick, setInheritPick] = React.useState('')
+
+      React.useEffect(() => {
+        if (!s.open) return
+        const list = (s.data && s.data.inheritCandidates) || []
+        if (!list.length) return
+        if (!inheritPick || !list.some((c) => c.shortId === inheritPick)) setInheritPick(list[0].shortId)
+      }, [s.open, s.data, inheritPick])
 
       React.useEffect(() => {
         if (!s.open) return undefined
@@ -352,9 +380,33 @@ window.__ModuleLoader__.load({
       // 转给本会话的审批（本会话是根会话/任务真正发出层时才出现）。
       const approvals = (s.data && s.data.pendingApprovals) || []
       const approvalCfg = (s.data && s.data.approvalConfig) || null
+      const delegate = (s.data && s.data.approvalDelegate) || null
+      const delegateValid = Boolean(delegate && delegate.valid)
       const FALLBACK_LABEL = { wait: '一直等', native: '回落弹窗', reject: '超时拒绝' }
       const decide = (id, decision) => act('approve:' + id, () => run('approve ' + id + ' ' + decision))
       const setFallback = (mode) => act('cfg:' + mode, () => run('config fallback ' + mode))
+      const setDelegatePriority = (p) => act('cfg:prio:' + p, () => run('delegate ' + delegate.shortId + ' ' + p))
+      const inheritCandidates = (s.data && s.data.inheritCandidates) || []
+      const doInherit = () => {
+        const target = inheritCandidates.find((c) => c.shortId === inheritPick) || inheritCandidates[0]
+        if (!target) return
+        let ok = true
+        try {
+          if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+            ok = window.confirm(
+              '继承 ' + target.shortId + '「' + target.nickname + '」？\n\n' +
+                '· 它会被压缩：对话内容压成一份摘要，写进本对话的系统提示；\n' +
+                '· 它会被归档（从列表和面板里隐藏）；\n' +
+                '· 名字（仅当本对话仍是自动命名时）、本对话空着的标签/擅长/备注、印象会补过来，已有的不覆盖；\n' +
+                '· 它的人际关系（含上下级）会一并继承，可覆盖本对话已有的同一条关系。'
+            )
+          }
+        } catch {
+          ok = true
+        }
+        if (!ok) return
+        void act('inherit', () => run('inherit ' + target.shortId))
+      }
 
       // 按工作区分组：跨工作区的会话要多到能一眼分清场合。
       const groups = []
@@ -442,6 +494,7 @@ window.__ModuleLoader__.load({
                         { className: 'pc-approval-head' },
                         h('span', { className: 'pc-approval-title' }, '待审批 ' + a.id),
                         chip(a.from, 'warn'),
+                        a.routeKind === 'delegate' ? chip('转交', 'tag') : null,
                         a.via && a.via.length ? chip('经 ' + a.via.join(' → ')) : null,
                         a.alive ? null : chip('已失效', 'warn')
                       ),
@@ -545,7 +598,7 @@ window.__ModuleLoader__.load({
             h(
               'div',
               null,
-              '关系模式只能由你手动指定：无（闲聊）/ 我的上级 / 我的下级。消息收发由对话里的 circle_send、circle_inbox 承担。' +
+              '关系模式只能由你手动指定：无（闲聊）/ 我的上级 / 我的下级；「审批交TA」也只由你手动设置。消息收发由对话里的 circle_send、circle_inbox 承担。' +
                 (hiddenArchived > 0 ? ' 已隐藏 ' + hiddenArchived + ' 个归档对话框。' : '')
             ),
             h(
@@ -598,6 +651,99 @@ window.__ModuleLoader__.load({
               approvalCfg && approvalCfg.fallback !== 'wait'
                 ? h('span', { className: 'pc-dim' }, '（' + Math.round(approvalCfg.timeoutMs / 1000) + ' 秒）')
                 : null
+            ),
+            h(
+              'div',
+              { className: 'pc-foot-row' },
+              h('span', null, '审批转交：'),
+              delegate
+                ? h(
+                    'span',
+                    null,
+                    '交给 ' + delegate.shortId + '「' + delegate.nickname + '」' + (delegateValid ? '' : '（已失效）')
+                  )
+                : h('span', { className: 'pc-dim' }, '未设置 — 在对方的卡片上点「审批交TA」指定'),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pc-btn' + (delegate && delegate.priority === 'below' ? ' pc-btn-on' : ''),
+                  disabled: !delegateValid || s.busy === 'cfg:prio:below',
+                  onClick: () => setDelegatePriority('below'),
+                  title: '工作链上的审批仍走上级链；其余审批转交给 TA 决定。始终优先于 QQ 连接'
+                },
+                '弱于工作链'
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pc-btn' + (delegate && delegate.priority === 'above' ? ' pc-btn-on' : ''),
+                  disabled: !delegateValid || s.busy === 'cfg:prio:above',
+                  onClick: () => setDelegatePriority('above'),
+                  title: '所有审批都直接交给 TA 决定，不走上层链。始终优先于 QQ 连接'
+                },
+                '强于工作链'
+              ),
+              delegate
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pc-btn pc-btn-ghost',
+                      disabled: s.busy === 'cfg:prio:off',
+                      onClick: () => act('cfg:prio:off', () => run('delegate off')),
+                      title: '取消审批转交'
+                    },
+                    '取消'
+                  )
+                : null
+            ),
+            h(
+              'div',
+              { className: 'pc-foot-row' },
+              h('span', null, '继承旧对话：'),
+              s.data && s.data.inherited
+                ? h(
+                    'span',
+                    { className: 'pc-dim' },
+                    '已继承 ' + s.data.inherited.fromShortId + '「' + s.data.inherited.fromNickname + '」（' +
+                      (s.data.inherited.mode === 'compaction' ? 'LLM 压缩' : '摘录压缩') + ' ' + s.data.inherited.chars + ' 字，已在系统提示中）'
+                  )
+                : inheritCandidates.length
+                  ? h(
+                      'span',
+                      { className: 'pc-foot-row', style: { marginTop: 0 } },
+                      h(
+                        'select',
+                        {
+                          className: 'pc-select',
+                          value: inheritPick,
+                          disabled: s.busy === 'inherit',
+                          onChange: (event) => setInheritPick(event.target.value),
+                          title: '选择要继承的旧对话（已归档的排在前面；继承时会把旧对话归档）'
+                        },
+                        inheritCandidates.map((c) =>
+                          h(
+                            'option',
+                            { key: c.shortId, value: c.shortId },
+                            c.shortId + '「' + c.nickname + '」' + (c.archived ? ' · 已归档' : '') + (c.personaName ? ' · ' + c.personaName : '')
+                          )
+                        )
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'pc-btn pc-btn-on',
+                          disabled: s.busy === 'inherit' || !inheritPick,
+                          onClick: () => doInherit(),
+                          title: '把旧对话归档，并把它的压缩摘要带进本对话；名字（仅当本对话仍是自动命名）、空着的标签/擅长/备注、印象会补过来，人际关系会一并继承（可覆盖已有的）'
+                        },
+                        s.busy === 'inherit' ? '继承中…' : '继承'
+                      )
+                    )
+                  : h('span', { className: 'pc-dim' }, '没有可继承的旧对话')
             )
           )
         )
@@ -651,6 +797,7 @@ window.__ModuleLoader__.load({
       '.pc-approval-cmd{margin-top:6px;padding:6px 8px;border-radius:8px;background:var(--dsw-alias-bg-layer-3);font-family:var(--dsw-font-code,ui-monospace,monospace);font-size:11px;line-height:1.45;color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-all}',
       '.pc-approval-detail{margin:6px 0 0;padding:6px 8px;max-height:220px;overflow:auto;border-radius:8px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);font-family:var(--dsw-font-code,ui-monospace,monospace);font-size:11px;line-height:1.45;color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-all}',
       '.pc-foot-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px}',
+      '.pc-select{height:24px;max-width:250px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px}',
       '.pc-persona{color:var(--dsw-alias-label-secondary)}',
       '.pc-dim{color:var(--dsw-alias-label-tertiary)}',
       '.pc-sep{color:var(--dsw-alias-border-l3)}',

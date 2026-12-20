@@ -4,7 +4,7 @@
 
 **Persona Circle** (人设圈) lets the conversations (sessions) inside one DeepSeek Harness instance talk to each other. Every session gets a card — short id, nickname, persona, capabilities — and can message, befriend, delegate to, or clone other sessions.
 
-> Status: **0.6.0 — experimental / test release.** Requires **DSH 0.3.x** (`engines.dsh: ^0.3.0-rc.2`). Host + Web panel work, but the API and the storage format may still change between 0.x versions.
+> Status: **0.7.1 — experimental / test release.** Requires **DSH 0.3.x** (`engines.dsh: ^0.3.0-rc.2`). Host + Web panel work, but the API and the storage format may still change between 0.x versions.
 
 ## Why
 
@@ -90,6 +90,7 @@ Work mode gets a task list and an approval channel:
 * A permission prompt raised by the **user's own conversation** in that dialog (no dispatched task behind the current turn) is not forwarded at all — it stays in that session as the host's native approval dialog, and the root session never sees it. Set `approvalTaskTurnsOnly: false` in `settings.json` (or `/circle config`) to forward every prompt regardless of origin.
 * The root decides with the panel buttons (“允许一次” / “拒绝”) or `/circle approve A1 allow|deny` (also available to the agent as `circle_approve`). Non-root sessions cannot decide.
 * **Fallback** when nobody answers within 5 minutes is configurable from the panel: *wait* (block until someone decides — default), *native* (fall back to the normal approval dialog), *reject* (deny on timeout). `/circle config fallback …` does the same from the agent side, and `/circle config timeout <seconds>` tunes the wait.
+* **Approval delegation (set by the user only)**: click “审批交TA” on a peer's card to hand your permission prompts to that session. Two priorities, switched from the “审批转交” row at the bottom of the panel: *below the work chain* (default — task-turn approvals still walk up the superior chain; every other prompt, e.g. from your own chat turns, goes to the delegate) and *above the work chain* (every prompt goes straight to the delegate, skipping the chain). Delegation applies to every turn and **always wins over the QQ channel** — even when your dialog is bound to QQ, the prompt goes to the delegated session rather than to QQ. If that decision-maker session is itself bound to QQ (and qqbot's approval channel is online), the request is delivered through qqbot's native approval card — tap ✅/❌ on the phone; if qqbot cannot take it, it falls back to the circle approval letter. Command form: `/circle delegate <S02|off> [below|above]`. Archived or unknown targets are treated as unset; delegation does not cascade.
 * **Tracing** (debugging only, off by default): `/circle config trace on` makes the handler append every early-exit decision to `approval-debug.log` in the card directory; `/circle config trace off` stops it.
 
 ### Capabilities: who can do what
@@ -184,6 +185,7 @@ Everything lives under `$DSH_HOME/storages/persona-circle/` (override with `stor
 | `threads.json` | Dialog threads (`hops`, `closedAt`, …). |
 | `tasks.json` | Work-mode tasks (`open` / `done` / `blocked`). |
 | `approvals.json` | Relayed approval records. |
+| `approval-delegates.json` | User-set approval delegation: `{ items: { [sessionId]: { toId, priority } } }`. |
 | `settings.json` | Approval forwarding and fallback settings. |
 | `inbox/<sessionId>.json` | Per-session mailbox (capped at 200 messages). |
 
@@ -228,7 +230,11 @@ MIT — see [LICENSE](./LICENSE).
 
 ## Changelog
 
+* **0.7.1** — inherit an old dialog: from the panel footer (or `/circle inherit <shortId>` / the `circle_inherit` tool) the current dialog can take over an older one — the old dialog is archived and hidden, its content is compressed into a summary (host compaction first, deterministic per-turn excerpt fallback) and injected into this dialog's system prompt as its own memories. **Nothing already present in the new dialog is overwritten**: a manually chosen name, existing tags/about/note and existing impressions stay; only empty fields are filled (the nickname is inherited only when it was auto-generated). **Relationships are overwritten**: every chat/work relation involving the old dialog is re-pointed to the new one (it takes the old dialog's place as superior or subordinate), replacing the new dialog's relation with the same peer while unrelated relations stay. An old dialog can be inherited only once. On inheritance the archived dialog's card is renamed to “原名（已归档）” so the original nickname is released and the new dialog can adopt it later; also fixes a host crash caused by calling the host's async `state` API synchronously during inheritance.
+* **0.7.0** — ships a built-in **chat + persona circle** preset (id `chat-circle`, Loader row `preset-chat-circle`): as light as the built-in `chat` preset (web search / fetch only — no local file or shell tools) plus the circle `circle_*` tools. It installs with the bundle, can be picked for a new dialog, and can be pointed to by the QQ bot (`im-qqbot` `preset`) — the bot's default `chat` preset did not allow any circle tools, so they showed up as unknown tools there.
 * **0.6.0** — first npm release (`dsh-persona-circle`); declares `engines.dsh: ^0.3.0-rc.2`, so it installs only on DSH 0.3.x. Ships the 0.5.13 approval-forwarding fix for DSH 0.3.0-rc.2 and the 0.5.14 pending-approval auto-popup reminder.
+* **0.6.2** — QQ native approval for delegation: when the decision-maker of a forwarded or delegated approval is a QQ-bound session (mapped in qqbot's `~/.dsh-qqbot/model-prefs.json`) and qqbot's approval channel is online, the request is handed to qqbot's own approval card (tap ✅/❌ on the phone); if the QQ channel cannot take it, it falls back to the circle approval letter.
+* **0.6.1** — Approval delegation: the user can hand a dialog's approvals to another dialog (“审批交TA” on the card, priority and cancel in the panel's “审批转交” row). Whether delegation outranks the work chain is set by that priority, and it always outranks the QQ bot's approval channel; only the user can set it, and it never cascades.
 * **0.5.14** — pending-approval reminder: the Web client polls a tiny `/circle pending` signal (every 5 s, only while the page is visible); when a new approval is forwarded to the current dialog the Persona Circle panel **pops open by itself** and the composer pill turns amber (“人设圈 · 待审批 N”). Closing the panel does not re-open it for the same approval; only a new approval id alerts again. Unread counts on the pill now refresh live as well.
 * **0.5.13** — approval forwarding works again on DSH 0.3.0-rc.2: the new host appends `<system-reminder>` entries as `user/message` events right after the task letter, which made the "is this a delegated work turn?" check look at a reminder instead of the task and hand the approval back to the native popup on the subordinate. The check now skips host-injected reminder messages and reads the last real user message.
 * **0.5.12** — cloning is now an opt-in switch: `cloneEnabled` defaults to **off**, so an agent can no longer spawn subordinate dialogs unless the user turns on “允许分身” in the panel (or `/circle config clone on`); the refusal message says where to flip it. Approval tracing is also a switch (`/circle config trace on|off`, default off) instead of always writing `approval-debug.log`. The peer card meta line was redesigned into two rows (persona and tag chips on the first row; mode, model and relation on the second) and the panel is wider, so long model ids and tag lists no longer squeeze.
@@ -245,4 +251,3 @@ MIT — see [LICENSE](./LICENSE).
 * **0.5.2** — archived dialogs are hidden from `circle_list`, the panel and the system prompt; sending to an archived session now fails with a clear "archived, cannot wake" message.
 * **0.5.1** — capability awareness: `about` / `tags` + capability snapshot on cards; new `circle_find`; capability changes are broadcast passively to peers within ~30 s; system prompt shows capability summaries for work relationships; README license set to MIT.
 * **0.5.0** — first public release: cards, chat/work modes, impressions, clones, cross-workspace discovery, dialog threads, Web panel.
-
