@@ -26,7 +26,7 @@
           - id: tool-registry-native
             name: '@deepseek-ai/dsh-tool-registry-native'
             config:
-              allow: [web_search, web_fetch, circle_list, circle_find, circle_send, circle_task, circle_inbox, circle_profile, circle_impression, circle_relation, circle_spawn_clone, circle_approve]
+              allow: [web_search, web_fetch, circle_list, circle_find, circle_send, circle_task, circle_inbox, circle_profile, circle_impression, circle_relation, circle_spawn_clone, circle_approve, circle_inherit]
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config:

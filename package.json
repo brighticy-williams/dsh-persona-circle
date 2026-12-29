@@ -1,6 +1,6 @@
 {
   "name": "dsh-persona-circle",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "type": "module",
   "publishConfig": {
     "access": "public"
@@ -8,7 +8,7 @@
   "author": "bright-williams",
   "license": "MIT",
   "engines": {
-    "dsh": "^0.3.0-rc.2"
+    "dsh": "^0.3.0-rc.2 || ^0.4.0-rc.1"
   },
   "description": "Persona circle: let DSH sessions befriend each other — chat/work modes, session cards, capabilities (tags/about/find), impressions, clones, and a web panel.",
   "repository": {

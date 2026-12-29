@@ -15,6 +15,7 @@ import { reconcileLooseSessions } from './lib/workspace.js'
 import { installApprovals } from './lib/approval.js'
 import { buildTools } from './lib/tools.js'
 import { buildCircleCommand } from './lib/command.js'
+import { STATUS_PATH, createStatusResource } from './lib/status.js'
 import { SECTION_NAME, sectionText } from './lib/prompt.js'
 
 export const name = 'dsh-persona-circle'
@@ -111,6 +112,26 @@ export function apply(ctx, config = {}) {
     'persona-circle/commands'
   )
 
+  /* ------------------------- 面板轮询的静默状态通道（只读 HTTP，不写会话事件） */
+  // 药丸每 5 秒问一次待审批/未读；走 slash 命令会在对话里留下 command flowItem（4px 间距）
+  // 和 command/run + command/done 日志，空闲时等于每 5 秒把对话往上顶一次。这里改由
+  // webServer 暴露同源只读路由；没有 webServer（纯 TUI/无 GUI）时静默跳过，客户端轮询失败即忽略。
+  let disposeStatus = null
+  const stopStatus = whenService(
+    ctx,
+    'webServer',
+    (webServer) => {
+      if (!webServer || typeof webServer.register !== 'function') return
+      disposeStatus = webServer.register({
+        kind: 'exact',
+        path: STATUS_PATH,
+        auth: 'required',
+        resource: createStatusResource(store)
+      })
+    },
+    'persona-circle/status-route'
+  )
+
   /* ---------------------------------------- 审批转发：下级 → 上级链 → 根 */
   // 抢占 approval/request 的 answerer；没有上级的会话一律交回原生弹窗。
   installApprovals({ ctx, store, log })
@@ -137,18 +158,25 @@ export function apply(ctx, config = {}) {
   // 提示词段落是同步渲染的、拿不到网络，所以这里定期把名片的人设刷一遍。
   // 能力（模式/模型/目录/标签/擅长）同样在这里同步，变化时被动通知对端。
   const stopRefresh = (() => {
+    let ticking = false
     const tick = async () => {
+      if (ticking) return
+      ticking = true
       try {
-        await refreshLiveCards(ctx, store)
-        await broadcastCapabilityChanges(ctx, store)
-      } catch {
-        /* refresh is best effort */
-      }
-      try {
-        // 补挂没有工作区归属的会话（否则 GUI 左侧栏里看不见它们）
-        await reconcileLooseSessions(ctx, store)
-      } catch {
-        /* reconciliation is best effort */
+        try {
+          await refreshLiveCards(ctx, store)
+          await broadcastCapabilityChanges(ctx, store)
+        } catch {
+          /* refresh is best effort */
+        }
+        try {
+          // 补挂没有工作区归属的会话（否则 GUI 左侧栏里看不见它们）
+          await reconcileLooseSessions(ctx, store)
+        } catch {
+          /* reconciliation is best effort */
+        }
+      } finally {
+        ticking = false
       }
     }
     const timer = setInterval(() => void tick(), 30000)
@@ -165,6 +193,13 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => () => {
       stopPrompt()
       stopCommand()
+      stopStatus()
+      try {
+        if (typeof disposeStatus === 'function') disposeStatus()
+      } catch {
+        /* route already gone */
+      }
+      disposeStatus = null
       stopRefresh()
     })
   } catch {

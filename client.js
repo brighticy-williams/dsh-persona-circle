@@ -1,7 +1,10 @@
 // dsh-persona-circle 的浏览器半：输入框右侧的「人设圈」药丸 + 一个浮层面板。
 //
-// 数据通道：面板通过 `ctx.remote.commands.execute(sessionId, '/circle …', [])`
-// 调用 Host 半的 /circle 命令；命令行在对话里由本插件注册的 commandview 隐藏。
+// 数据通道分两路：
+//  * 打开面板/点按钮等交互仍走 `ctx.remote.commands.execute(sessionId, '/circle …', [])`
+//    调用 Host 半的 /circle 命令（命令行由本插件注册的 commandview 隐藏）；
+//  * 药丸的定时状态轮询走 Host 暴露的只读路由 `/persona-circle/status`（同源 fetch），
+//    不执行 slash 命令、不写会话事件、不产生 flowItem —— 空闲时对话不会被每 5 秒顶动一次。
 window.__ModuleLoader__.load({
   id: 'dsh-persona-circle',
   factory(require) {
@@ -12,7 +15,7 @@ window.__ModuleLoader__.load({
     const HIDDEN_TOOLS = [
       'circle_list', 'circle_send', 'circle_inbox', 'circle_profile',
       'circle_impression', 'circle_relation', 'circle_find',
-      'circle_spawn_clone', 'circle_task', 'circle_approve'
+      'circle_spawn_clone', 'circle_task', 'circle_approve', 'circle_inherit'
     ]
 
     /* ------------------------------------------------------------ state */
@@ -24,6 +27,8 @@ window.__ModuleLoader__.load({
       loading: false,
       busy: null,
       log: null,
+      // 各会话药丸角标快照（分屏多会话互不串台）：sessionId -> { unread, pendingCount }
+      badges: {},
       // 工作区分组的折叠状态：key -> true。缺省值时"非自己的工作区"默认折叠。
       collapsed: {}
     }
@@ -33,6 +38,8 @@ window.__ModuleLoader__.load({
     // 已经提醒过的审批编号：用户手动关掉面板后，同一条审批不再反复弹；新审批（新编号）来了才再弹。
     const alertedApprovals = new Set()
     const POLL_MS = 5000
+    // 与 Host 半 lib/status.js 的 STATUS_PATH 保持一致：静默只读状态路由。
+    const STATUS_PATH = '/persona-circle/status'
 
     function patch(next) {
       Object.assign(state, next)
@@ -55,10 +62,11 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------ remote */
-    async function run(line) {
-      if (!state.sessionId) throw new Error('还没有打开任何一个会话')
+    async function run(line, targetSessionId) {
+      const sid = targetSessionId || state.sessionId
+      if (!sid) throw new Error('还没有打开任何一个会话')
       if (!remote || !remote.commands) throw new Error('Host 通道不可用（remote.commands 缺失）')
-      const result = await remote.commands.execute(state.sessionId, '/circle ' + line, [])
+      const result = await remote.commands.execute(sid, '/circle ' + line, [])
       if (!result || result.ok !== true) {
         const message = result && result.error && (result.error.message || result.error.code)
         throw new Error(message || '命令执行失败')
@@ -76,14 +84,41 @@ window.__ModuleLoader__.load({
       }
     }
 
-    async function refresh() {
-      if (!state.sessionId) return
+    // 药丸轮询专用：同源 GET 静默状态路由，返回 { approvals, unread }。
+    // 失败时绝不回退到 run('pending') —— 旧路径会每 5 秒写 command 事件并让对话上移 4px。
+    async function pollStatus(sessionId) {
+      if (!sessionId) throw new Error('还没有打开任何一个会话')
+      const response = await fetch(STATUS_PATH + '?sessionId=' + encodeURIComponent(sessionId), {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { accept: 'application/json' }
+      })
+      if (!response.ok) throw new Error('静默状态接口不可用（HTTP ' + response.status + '）')
+      const sig = await response.json()
+      if (!sig || sig.ok !== true) throw new Error((sig && sig.error) || '静默状态接口返回异常')
+      return sig
+    }
+
+    async function refresh(targetSessionId) {
+      const sid = targetSessionId || state.sessionId
+      if (!sid) return
       patch({ loading: true, error: null })
       try {
-        const data = await run('list')
-        patch({ data, loading: false })
+        const data = await run('list', sid)
+        const badges = Object.assign({}, state.badges)
+        badges[sid] = {
+          unread: data.totalUnread || 0,
+          pendingCount: ((data.pendingApprovals) || []).length
+        }
+        if (state.sessionId === sid) patch({ data, badges, loading: false })
+        else patch({ badges, loading: false })
       } catch (error) {
-        patch({ error: String((error && error.message) || error), loading: false })
+        if (state.sessionId === sid) {
+          patch({ error: String((error && error.message) || error), loading: false })
+        } else {
+          patch({ loading: false })
+        }
       }
     }
 
@@ -118,36 +153,51 @@ window.__ModuleLoader__.load({
       const sessionId = props.sessionId
 
       React.useEffect(() => {
-        if (sessionId && state.sessionId !== sessionId) patch({ sessionId, data: null, log: null })
+        // 面板未打开时才跟随新挂载的输入框切换默认会话，避免分屏时把正在查看的面板抢走
+        if (sessionId && !state.open && state.sessionId !== sessionId) {
+          patch({ sessionId, data: null, log: null })
+        }
       }, [sessionId])
 
       // 轮询：有新转给本会话的审批就自动弹出面板提醒；未读数变了也顺手刷新药丸上的角标。
-      // 只在页面可见时轮询；走轻量的 /circle pending，不跑完整 list。
+      // 只在页面可见时轮询；走只读静默路由 /persona-circle/status（不写任何会话事件），
+      // 不跑完整 list；防重入且按本 Pill 的 sessionId 独立查询。
       React.useEffect(() => {
         if (!sessionId) return undefined
         let alive = true
+        let polling = false
         const tick = async () => {
-          if (!alive || state.sessionId !== sessionId) return
+          if (!alive || polling) return
           if (typeof document !== 'undefined' && document.hidden) return
+          polling = true
           try {
-            const sig = await run('pending')
-            if (!alive || state.sessionId !== sessionId) return
+            const sig = await pollStatus(sessionId)
+            if (!alive) return
             const ids = (sig && Array.isArray(sig.approvals) && sig.approvals) || []
             const fresh = ids.filter((id) => !alertedApprovals.has(id))
             for (const id of ids) alertedApprovals.add(id)
-            const data = state.data
+            const nextUnread = sig && typeof sig.unread === 'number' ? sig.unread : 0
+            const prevBadge = state.badges[sessionId]
+            if (!prevBadge || prevBadge.unread !== nextUnread || prevBadge.pendingCount !== ids.length) {
+              const badges = Object.assign({}, state.badges)
+              badges[sessionId] = { unread: nextUnread, pendingCount: ids.length }
+              patch({ badges })
+            }
+            const isActivePanel = state.sessionId === sessionId
+            const data = isActivePanel ? state.data : null
             const curIds = data ? ((data.pendingApprovals || []).map((a) => a.id).join(',')) : null
             const nextIds = ids.join(',')
             const curUnread = data ? data.totalUnread || 0 : null
-            const nextUnread = sig && typeof sig.unread === 'number' ? sig.unread : null
             if (fresh.length) {
-              await refresh()
-              patch({ open: true })
-            } else if (data && (curIds !== nextIds || (nextUnread !== null && curUnread !== nextUnread))) {
-              await refresh()
+              patch({ sessionId, data: isActivePanel ? state.data : null, log: isActivePanel ? state.log : null, open: true })
+              await refresh(sessionId)
+            } else if (isActivePanel && data && (curIds !== nextIds || curUnread !== nextUnread)) {
+              await refresh(sessionId)
             }
           } catch {
             /* 轮询失败静默：会话还没就绪/宿主正忙都正常，下一轮再试 */
+          } finally {
+            polling = false
           }
         }
         const timer = setInterval(() => { void tick() }, POLL_MS)
@@ -161,20 +211,28 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId])
 
-      const unread = (s.data && s.data.totalUnread) || 0
-      const pendingCount = ((s.data && s.data.pendingApprovals) || []).length
+      const isActive = s.sessionId === sessionId && Boolean(s.data)
+      const badge = s.badges && sessionId ? s.badges[sessionId] : null
+      const unread = isActive ? s.data.totalUnread || 0 : (badge && badge.unread) || 0
+      const pendingCount = isActive ? ((s.data.pendingApprovals) || []).length : (badge && badge.pendingCount) || 0
+      const isOpenForThis = s.open && s.sessionId === sessionId
       const label = '人设圈' + (pendingCount ? ' · 待审批 ' + pendingCount : unread ? ' · ' + unread : '')
       return h(
         'button',
         {
           type: 'button',
-          className: 'pc-pill' + (s.open ? ' pc-pill-on' : '') + (pendingCount ? ' pc-pill-alert' : ''),
+          className: 'pc-pill' + (isOpenForThis ? ' pc-pill-on' : '') + (pendingCount ? ' pc-pill-alert' : ''),
           title: pendingCount ? '有 ' + pendingCount + ' 个待审批等你决定' : '人设圈：看看其他对话框，给它们发消息',
           onClick: () => {
+            if (sessionId && state.sessionId !== sessionId) {
+              patch({ sessionId, data: null, log: null, open: true })
+              void refresh(sessionId)
+              return
+            }
             const next = !state.open
             if (sessionId) patch({ sessionId })
             patch({ open: next })
-            if (next) void refresh()
+            if (next) void refresh(sessionId)
           }
         },
         h('span', { className: 'pc-pill-dot' }),
@@ -814,7 +872,7 @@ window.__ModuleLoader__.load({
     /* --------------------------------------------------------------- plugin */
     return {
       name: 'dsh-persona-circle',
-      inject: ['slots', 'remote', 'remote.commands'],
+      inject: ['slots', 'remote', 'remote:commands'],
       apply(ctx) {
         try {
           remote = ctx.remote
