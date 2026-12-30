@@ -4,7 +4,7 @@
 
 **Persona Circle** (人设圈) lets the conversations (sessions) inside one DeepSeek Harness instance talk to each other. Every session gets a card — short id, nickname, persona, capabilities — and can message, befriend, delegate to, or clone other sessions.
 
-> Status: **0.7.2 — experimental / test release.** Requires **DSH 0.3.x or 0.4.0-rc.1** (`engines.dsh: ^0.3.0-rc.2 || ^0.4.0-rc.1`). Host + Web panel work, but the API and the storage format may still change between 0.x versions.
+> Status: **0.7.3 — experimental / test release.** Requires **DSH 0.3.x or 0.4.0-rc.1** (`engines.dsh: ^0.3.0-rc.2 || ^0.4.0-rc.1`). Host + Web panel work, but the API and the storage format may still change between 0.x versions.
 
 ## Why
 
@@ -73,12 +73,12 @@ The address book is not limited to sessions that happen to be running:
 
 ### Dialog threads (anti-spam that still allows a dialog)
 
-Wakes are the expensive part, so they are governed by a per-pair thread:
+Wakes are the expensive part, so they are governed by a per-pair thread — but **the hop limit belongs to casual chat only**:
 
-* A thread allows up to **12 hops** (`maxDialogHops`). After that both sides get a “paused” hint — messages still land in the inbox, but do not wake the peer.
-* After a **10-minute cooldown** the next message opens a *new* thread with a fresh counter.
-* **30 minutes** of silence also ends the thread.
-* The wake budget is **20 wakes / 10 minutes** per session; the 5-second per-pair gap only applies to the first hop of a thread, so a real conversation is never throttled mid-sentence.
+* **Casual chat** (a `chat` message between a non-work pair) allows up to **30 hops** (`maxDialogHops`). After that both sides get a “paused” hint — messages still land in the inbox, but do not wake the peer. After a **10-minute cooldown** the next message opens a *new* thread with a fresh counter. **30 minutes** of silence also ends the thread.
+* **Work mode has no round limit**: in an active (non-dormant) superior/subordinate relation, conversations do not count hops and never enter the chat cooldown, so the peer keeps being woken no matter how many rounds it takes. Non-chat messages (`task`, `report`, `approval`, `notice`, …) do not consume casual-chat hops either.
+* The wake budget is **20 wakes / 10 minutes** per session (shared by all modes as an anti-flood guard); the 5-second per-pair gap only applies to the first hop of a casual-chat thread, so neither casual nor work conversations are throttled mid-sentence.
+* Changing the relation mode clears that pair's old casual-chat thread, so the next conversation starts from a clean round.
 
 ### Task flow and approvals
 
@@ -208,9 +208,9 @@ Behaviour switches live in `settings.json` (written by the panel or `/circle con
 
 | Key | Default | Meaning |
 |---|---|---|
-| `maxDialogHops` | `12` | messages per dialog thread before pausing |
-| `dialogCooldownMs` | 10 min | pause after the hop limit |
-| `dialogIdleMs` | 30 min | silence that ends a thread |
+| `maxDialogHops` | `30` | max hops per **casual-chat** thread (work mode is unlimited) |
+| `dialogCooldownMs` | 10 min | pause after a casual-chat thread hits the hop limit |
+| `dialogIdleMs` | 30 min | casual-chat silence that ends a thread |
 | `maxWakesPerWindow` | `20` | wake budget per session |
 | `windowMs` | 10 min | budget window |
 | `minPairIntervalMs` | 5 s | gap between two wakes of the same pair |
@@ -229,6 +229,8 @@ Behaviour switches live in `settings.json` (written by the panel or `/circle con
 MIT — see [LICENSE](./LICENSE).
 
 ## Changelog
+
+* **0.7.3** — **The turn limit is now for casual chat only.** Work mode (an active superior/subordinate relation) no longer counts hops or hits the dialog cooldown — unlimited turns; non-chat messages such as task, report, approval, notice and capability updates do not consume casual-chat hops either. The casual-chat thread limit is raised from 12 to **30 hops** (`maxDialogHops`); hitting it still pauses the pair for 10 minutes, and 30 minutes of silence ends the thread. Dormant clone hierarchies remain casual chat and stay limited. Switching a relation clears that pair's old chat thread so a stale pause count is never carried into the new relation. System prompt and both READMEs updated. The per-session wake budget (at most 20 wakes per 10 minutes) and the busy check still apply to every mode.
 
 * **0.7.2** — DSH **0.4.0-rc.1** support and a batch of robustness/quietness improvements. `engines.dsh` is now `^0.3.0-rc.2 || ^0.4.0-rc.1`, and the browser half injects the colon-qualified Cordis service key `remote:commands` required by the newer host. **Silent status polling:** the composer pill no longer runs `/circle pending` every 5 s; the host exposes a read-only, auth-protected same-origin route `GET /persona-circle/status?sessionId=…` (`lib/status.js`, `auth: 'required'`), so polling writes no session events and creates no flow item — an idle dialog no longer shifts upward every 5 seconds (opening the panel and pressing buttons still use `/circle …` commands). **Per-session pills:** badges (unread / pending approvals), auto-popup and refresh are tracked per `sessionId`, so split-view dialogs no longer steal each other's badges or open panel, and a mounted panel is not reset when another composer attaches. **Bounded stores:** `threads.json` keeps 500 dialog threads, settled tasks keep 500 entries (open tasks and their families are always kept), and decided/expired approvals keep 300 entries (pending approvals are always kept); new config keys `threadsCap`, `tasksCap`, `approvalsCap`. **Delivery & shared parsing:** a message that ends up inbox-only because the peer is busy or a wake limit was hit no longer consumes a dialog hop or corrupts thread state, passive capability notices are marked `skipped: 'passive'`, and the new shared `lib/messages.js` (`contentText` / `isHostInjectedText` / `sessionEventsOf`) gives delivery, approval turn detection, inheritance and prompt the same filter for host-injected reminders. **Inheritance & approvals:** inheriting a dialog now also carries over approval delegation (the new dialog takes the old one's own delegation if it has none; other sessions' delegations pointing at the old dialog are re-pointed to the new one, and the old entry is removed), and `circle_inherit` is listed in the built-in `chat-circle` preset allow-list and hidden in the transcript like the other circle tools. **Fixes:** `/circle config` returns the full settings view instead of a partial approval-only `settings` object that made the clone/trace toggles jump back in the panel; subagent sessions are rejected consistently by every tool; the periodic tick is non-reentrant and re-attaches loose sessions with no workspace to a workspace on each round; `circle_list` now reports live/online accurately and sorts ids naturally (S1…S10).
 * **0.7.1** — inherit an old dialog: from the panel footer (or `/circle inherit <shortId>` / the `circle_inherit` tool) the current dialog can take over an older one — the old dialog is archived and hidden, its content is compressed into a summary (host compaction first, deterministic per-turn excerpt fallback) and injected into this dialog's system prompt as its own memories. **Nothing already present in the new dialog is overwritten**: a manually chosen name, existing tags/about/note and existing impressions stay; only empty fields are filled (the nickname is inherited only when it was auto-generated). **Relationships are overwritten**: every chat/work relation involving the old dialog is re-pointed to the new one (it takes the old dialog's place as superior or subordinate), replacing the new dialog's relation with the same peer while unrelated relations stay. An old dialog can be inherited only once. On inheritance the archived dialog's card is renamed to “原名（已归档）” so the original nickname is released and the new dialog can adopt it later; also fixes a host crash caused by calling the host's async `state` API synchronously during inheritance.
